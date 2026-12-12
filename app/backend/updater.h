@@ -1,0 +1,53 @@
+#pragma once
+
+// moonlight-fixed: self-update from the fork's GitHub releases, the same way stream-thing
+// does. Each release carries a `latest.json`, and GitHub's
+// `releases/latest/download/latest.json` always answers with the newest one:
+//
+//   { "build": 202612121900, "version": "6.2.0", "notes": "...",
+//     "windows": { "x64": { "url": "...", "sha256": "...", "size": 123 } } }
+//
+// `build` is compared with the FIXED_BUILD this binary was built with. A newer build for
+// this machine is downloaded, checked against its sha256 and size, and applied when no
+// stream is running: a small PowerShell helper waits for Moonlight to exit, unpacks the zip
+// over the install folder and starts it again. That needs a folder this user can write
+// (the per-user install, %LOCALAPPDATA%\Programs\MoonlightFixed); anywhere else the update is
+// only logged.
+//
+// Checks run at startup and every 30 minutes. Set MOONLIGHT_NO_UPDATE=1 to turn it off.
+
+#include <QObject>
+#include <QNetworkAccessManager>
+#include <QString>
+#include <QTimer>
+
+class Updater : public QObject
+{
+    Q_OBJECT
+public:
+    explicit Updater(QObject* parent = nullptr);
+
+    void start();
+
+    static qint64 currentBuild();
+
+signals:
+    // Same shape as AutoUpdateChecker::onUpdateAvailable, for the existing toolbar button
+    void onUpdateAvailable(QString newVersion, QString url);
+
+private slots:
+    void check();
+    void tryApply();
+
+private:
+    void manifestFinished(QNetworkReply* reply);
+    void downloadFinished(QNetworkReply* reply, QString sha256, qint64 size, qint64 build);
+    bool installDirWritable() const;
+
+    QNetworkAccessManager* m_Nam;
+    QTimer m_CheckTimer;
+    QTimer m_ApplyTimer;
+    bool m_Busy = false;
+    qint64 m_ReadyBuild = 0;
+    QString m_ReadyZip;
+};

@@ -139,8 +139,12 @@ if /I "%VC_ARCH%" NEQ "%PROCESSOR_ARCHITECTURE%" (
 rem Find Visual Studio and run vcvarsall.bat
 call "%SOURCE_ROOT%\scripts\find-vswhere.bat"
 if !ERRORLEVEL! NEQ 0 goto Error
+rem VCVARS_VER (e.g. 14.44) picks a specific MSVC toolset when several are installed and the
+rem default one is too old (C11 atomics in moonlight-common-c need MSVC 14.35 or newer)
+set VCVARS_VER_ARG=
+if defined VCVARS_VER set VCVARS_VER_ARG=-vcvars_ver=%VCVARS_VER%
 for /f "usebackq delims=" %%i in (`%VSWHERE% -latest -property installationPath`) do (
-    call "%%i\VC\Auxiliary\Build\vcvarsall.bat" %VC_ARCH%
+    call "%%i\VC\Auxiliary\Build\vcvarsall.bat" %VC_ARCH% !VCVARS_VER_ARG!
 )
 if !ERRORLEVEL! NEQ 0 goto Error
 

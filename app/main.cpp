@@ -68,6 +68,7 @@
 #include "streaming/session.h"
 #include "settings/streamingpreferences.h"
 #include "gui/sdlgamepadkeynavigation.h"
+#include "backend/logshipper.h"
 
 #if defined(Q_OS_WIN32)
 #define IS_UNSPECIFIED_HANDLE(x) ((x) == INVALID_HANDLE_VALUE || (x) == NULL)
@@ -150,6 +151,9 @@ void logToLoggerStream(QString& message)
     message.replace(k_RikeyRegex, "&rikey=REDACTED");
     message.replace(k_RikeyIdRegex, "&rikeyid=REDACTED");
     message.replace(k_ClientCertRegex, "&clientcert=REDACTED");
+
+    // moonlight-fixed: copy to the host's log receiver (backend/logshipper.h)
+    LogShipper::enqueue(message);
 
 #ifdef LOG_TO_FILE
     auto oldLogSize = s_LogBytesWritten.fetchAndAddRelaxed(message.size());
@@ -800,6 +804,9 @@ int main(int argc, char *argv[])
 
     QGuiApplication app(argc, argv);
 
+    // moonlight-fixed: start sending this log to the paired host(s)
+    LogShipper::start();
+
 #ifdef Q_OS_DARWIN
     // macOS defaults "Keyboard navigation" to text fields and lists only, which
     // prevents Tab (and the gamepad navigation that synthesizes it) from moving
@@ -1084,6 +1091,8 @@ int main(int argc, char *argv[])
     }
 
     int err = app.exec();
+
+    LogShipper::stop();
 
     // Give worker tasks time to properly exit. Fixes PendingQuitTask
     // sometimes freezing and blocking process exit.

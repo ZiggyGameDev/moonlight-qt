@@ -1,4 +1,5 @@
 #include "autoupdatechecker.h"
+#include "updater.h"
 
 #include <QNetworkReply>
 #include <QJsonDocument>
@@ -35,6 +36,15 @@ void AutoUpdateChecker::start()
 {
     if (!m_Nam) {
         Q_ASSERT(m_Nam);
+        return;
+    }
+
+    // moonlight-fixed: updates come from the fork's releases (backend/updater.h), not
+    // moonlight-stream.org, which would offer upstream builds without our fixes.
+    {
+        auto updater = new Updater(this);
+        connect(updater, &Updater::onUpdateAvailable, this, &AutoUpdateChecker::onUpdateAvailable);
+        updater->start();
         return;
     }
 

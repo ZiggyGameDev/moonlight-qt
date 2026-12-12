@@ -199,6 +199,8 @@ SOURCES += \
     streaming/bandwidth.cpp \
     streaming/streamutils.cpp \
     backend/autoupdatechecker.cpp \
+    backend/logshipper.cpp \
+    backend/updater.cpp \
     path.cpp \
     settings/mappingmanager.cpp \
     gui/sdlgamepadkeynavigation.cpp \
@@ -238,6 +240,8 @@ HEADERS += \
     streaming/bandwidth.h \
     streaming/streamutils.h \
     backend/autoupdatechecker.h \
+    backend/logshipper.h \
+    backend/updater.h \
     path.h \
     settings/mappingmanager.h \
     gui/sdlgamepadkeynavigation.h \
@@ -580,4 +584,9 @@ macx {
 }
 
 VERSION = "$$cat(version.txt)"
+# moonlight-fixed: build number the self-updater compares (YYYYMMDDHHMM, set by
+# scripts/fixed/build.ps1); 0 means a developer build that never updates itself
+FIXED_BUILD = $$(FIXED_BUILD)
+isEmpty(FIXED_BUILD): FIXED_BUILD = 0
+DEFINES += FIXED_BUILD=$$FIXED_BUILD
 DEFINES += VERSION_STR=\\\"$$cat(version.txt)\\\"

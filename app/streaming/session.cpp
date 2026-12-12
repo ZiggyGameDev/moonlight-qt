@@ -1,4 +1,5 @@
 #include "session.h"
+#include "backend/logshipper.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
@@ -1659,6 +1660,9 @@ bool Session::startConnectionAsync()
     }
 
     QByteArray hostnameStr = m_Computer->activeAddress.address().toUtf8();
+
+    // moonlight-fixed: send the log to the host we're streaming from
+    LogShipper::preferTarget(m_Computer->activeAddress.address());
     QByteArray siAppVersion = m_Computer->appVersion.toUtf8();
 
     SERVER_INFORMATION hostInfo;
