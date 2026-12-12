@@ -23,7 +23,12 @@ if ($hash -ne $asset.sha256) { throw "Download is corrupt (sha256 $hash, expecte
 
 Get-Process Moonlight -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dest*" } | Stop-Process -Force
 New-Item -ItemType Directory -Force $dest | Out-Null
-Expand-Archive $zip -DestinationPath $dest -Force
+# Not Expand-Archive: a PowerShell 7 module path inherited from the parent breaks it
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$unz = Join-Path $tmp 'unzipped'
+if (Test-Path $unz) { Remove-Item -Recurse -Force $unz }
+[IO.Compression.ZipFile]::ExtractToDirectory($zip, $unz)
+Copy-Item -Path (Join-Path $unz '*') -Destination $dest -Recurse -Force
 Remove-Item -Recurse -Force $tmp
 
 $shell = New-Object -ComObject WScript.Shell

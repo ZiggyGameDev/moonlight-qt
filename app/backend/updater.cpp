@@ -35,7 +35,9 @@ try {
 
     $stage = Join-Path $env:TEMP 'moonlight-fixed-update\stage'
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-    Expand-Archive -Path $Zip -DestinationPath $stage -Force
+    # Not Expand-Archive: a PowerShell 7 module path inherited from the parent breaks it
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $stage)
     $src = $stage
     $top = @(Get-ChildItem $stage)
     if ($top.Count -eq 1 -and $top[0].PSIsContainer) { $src = $top[0].FullName }
