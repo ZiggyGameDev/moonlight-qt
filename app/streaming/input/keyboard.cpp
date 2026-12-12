@@ -165,6 +165,17 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         SDL_PushEvent(&quitExitEvent);
         break;
 
+    case KeyComboMarkProblem:
+    {
+        // moonlight-fixed: incident.py looks for this text
+        uint32_t rtt = 0, rttVar = 0;
+        LiGetEstimatedRttInfo(&rtt, &rttVar);
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "=== USER MARK: problem noticed here (Ctrl+Alt+Shift+B) === rtt %u ms (var %u)",
+                    rtt, rttVar);
+        break;
+    }
+
     case KeyComboToggleKeyboardGrab:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected keyboard grab toggle combo");

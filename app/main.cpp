@@ -228,8 +228,9 @@ void sdlLogToDiskHandler(void*, int category, SDL_LogPriority priority, const ch
         break;
     }
 
-    QTime logTime = QTime::fromMSecsSinceStartOfDay(s_LoggerTime.elapsed());
-    QString txt = QString("%1 - SDL %2 (%3): %4\n").arg(logTime.toString()).arg(priorityTxt).arg(category).arg(message);
+    // moonlight-fixed: wall-clock time (to the ms), so this log lines up with the host's
+    QString logTime = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss.zzz");
+    QString txt = QString("%1 - SDL %2 (%3): %4\n").arg(logTime).arg(priorityTxt).arg(category).arg(message);
 
     logToLoggerStream(txt);
 }
@@ -265,8 +266,9 @@ void qtLogToDiskHandler(QtMsgType type, const QMessageLogContext&, const QString
         break;
     }
 
-    QTime logTime = QTime::fromMSecsSinceStartOfDay(s_LoggerTime.elapsed());
-    QString txt = QString("%1 - Qt %2: %3\n").arg(logTime.toString()).arg(typeTxt).arg(msg);
+    // moonlight-fixed: wall-clock time (to the ms), so this log lines up with the host's
+    QString logTime = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss.zzz");
+    QString txt = QString("%1 - Qt %2: %3\n").arg(logTime).arg(typeTxt).arg(msg);
 
     logToLoggerStream(txt);
 }
@@ -293,8 +295,9 @@ void ffmpegLogToDiskHandler(void* ptr, int level, const char* fmt, va_list vl)
     av_log_format_line(ptr, level, fmt, vl, lineBuffer, sizeof(lineBuffer), &printPrefix);
 
     if (shouldPrefixThisMessage) {
-        QTime logTime = QTime::fromMSecsSinceStartOfDay(s_LoggerTime.elapsed());
-        QString txt = QString("%1 - FFmpeg: %2").arg(logTime.toString()).arg(lineBuffer);
+        // moonlight-fixed: wall-clock time (to the ms), so this log lines up with the host's
+    QString logTime = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss.zzz");
+        QString txt = QString("%1 - FFmpeg: %2").arg(logTime).arg(lineBuffer);
         logToLoggerStream(txt);
     }
     else {

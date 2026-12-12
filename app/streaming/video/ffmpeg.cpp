@@ -802,6 +802,27 @@ void FFmpegVideoDecoder::addVideoStats(VIDEO_STATS& src, VIDEO_STATS& dst)
     dst.renderedFps     = (double)dst.renderedFrames / timeDiffSecs;
 }
 
+void FFmpegVideoDecoder::logWindowStats(const VIDEO_STATS& s)
+{
+    double secs = (LiGetMicroseconds() - s.measurementStartUs) / 1000000.0;
+    if (secs <= 0) {
+        return;
+    }
+    uint32_t rtt = 0, rttVar = 0;
+    LiGetEstimatedRttInfo(&rtt, &rttVar);
+    // incident.py parses this line: keep the key=value format
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[stats] fps=%.1f rx=%u netdrop=%u pacerdrop=%u decoded=%u rendered=%u "
+                "host_ms=%.1f/%.1f decode_ms=%.2f render_ms=%.2f rtt=%u rttvar=%u mbps=%.1f",
+                s.receivedFrames / secs, s.receivedFrames, s.networkDroppedFrames, s.pacerDroppedFrames,
+                s.decodedFrames, s.renderedFrames,
+                s.framesWithHostProcessingLatency ? (double)s.totalHostProcessingLatency / s.framesWithHostProcessingLatency / 10.0 : 0.0,
+                s.maxHostProcessingLatency / 10.0,
+                s.decodedFrames ? (double)s.totalDecodeTimeUs / s.decodedFrames / 1000.0 : 0.0,
+                s.renderedFrames ? (double)s.totalRenderTimeUs / s.renderedFrames / 1000.0 : 0.0,
+                rtt, rttVar, m_BwTracker.GetAverageMbps());
+}
+
 void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, int length)
 {
     int offset = 0;
@@ -2131,12 +2152,23 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         m_LastFrameNumber = du->frameNumber;
     }
     else {
+        // moonlight-fixed: a stall in the video stream (the host keeps sending at least ~30 fps
+        // even on a still screen, so a long gap means frames stopped arriving)
+        uint64_t nowUs = LiGetMicroseconds();
+        if (m_LastFrameReceiveUs != 0 && nowUs - m_LastFrameReceiveUs > 250000) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "VIDEO GAP: no video for %u ms (frame %d -> %d, %d lost)",
+                        (unsigned int)((nowUs - m_LastFrameReceiveUs) / 1000),
+                        m_LastFrameNumber, du->frameNumber, du->frameNumber - (m_LastFrameNumber + 1));
+        }
+
         // Any frame number greater than m_LastFrameNumber + 1 represents a dropped frame
         m_ActiveWndVideoStats.networkDroppedFrames += du->frameNumber - (m_LastFrameNumber + 1);
         m_ActiveWndVideoStats.totalFrames += du->frameNumber - (m_LastFrameNumber + 1);
         m_LastFrameNumber = du->frameNumber;
     }
 
+    m_LastFrameReceiveUs = LiGetMicroseconds();
     m_BwTracker.AddBytes(du->fullLength);
 
     // Flip stats windows roughly every second
@@ -2152,6 +2184,9 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                                 Session::get()->getOverlayManager().getOverlayMaxTextLength());
             Session::get()->getOverlayManager().setOverlayTextUpdated(Overlay::OverlayDebug);
         }
+
+        // moonlight-fixed: a line a second, so a lag spike can be found in the log afterwards
+        logWindowStats(m_ActiveWndVideoStats);
 
         // Accumulate these values into the global stats
         addVideoStats(m_ActiveWndVideoStats, m_GlobalVideoStats);

@@ -125,6 +125,8 @@ private:
     int m_FramesOut;
 
     int m_LastFrameNumber;
+    uint64_t m_LastFrameReceiveUs = 0;  // moonlight-fixed: for "VIDEO GAP" lines
+    void logWindowStats(const VIDEO_STATS& stats);  // moonlight-fixed: one "[stats]" line a second
     int m_StreamFps;
     int m_OriginalVideoWidth;
     int m_OriginalVideoHeight;

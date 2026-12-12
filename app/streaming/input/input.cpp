@@ -133,6 +133,12 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].scanCode = SDL_SCANCODE_K;
     m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].enabled = WMUtils::isRunningDesktopEnvironment();
 
+    // moonlight-fixed: Ctrl+Alt+Shift+B marks "something just went wrong" in the log
+    m_SpecialKeyCombos[KeyComboMarkProblem].keyCombo = KeyComboMarkProblem;
+    m_SpecialKeyCombos[KeyComboMarkProblem].keyCode = SDLK_b;
+    m_SpecialKeyCombos[KeyComboMarkProblem].scanCode = SDL_SCANCODE_B;
+    m_SpecialKeyCombos[KeyComboMarkProblem].enabled = true;
+
     m_OldIgnoreDevices = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
     m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
 
