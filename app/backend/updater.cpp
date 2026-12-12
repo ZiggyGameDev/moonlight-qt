@@ -23,10 +23,23 @@
 
 static const int k_CheckIntervalMs = 30 * 60 * 1000;
 
+static QString updateDir()
+{
+    QDir tmp(QStandardPaths::writableLocation(QStandardPaths::TempLocation));
+    tmp.mkpath("moonlight-fixed-update");
+    return tmp.filePath("moonlight-fixed-update");
+}
+
+static QString failedBuildFile()
+{
+    return QDir(updateDir()).filePath("failed-build.txt");
+}
+
 // Runs detached after Moonlight exits: back up the install, unpack the new build over it,
-// put the backup back if that fails, start Moonlight again. Logs to %TEMP%.
+// put the backup back if that fails, start Moonlight again. Logs to %TEMP%. A build that
+// fails is written to $FailedFile, so the restarted app doesn't try it again in a loop.
 static const char* k_ApplyScript = R"PS(
-param([string]$Zip, [string]$Dest, [int]$ProcId, [string]$Exe, [string]$Log)
+param([string]$Zip, [string]$Dest, [int]$ProcId, [string]$Exe, [string]$Log, [string]$Build, [string]$FailedFile)
 $ErrorActionPreference = 'Stop'
 Start-Transcript -Path $Log -Append | Out-Null
 try {
@@ -58,6 +71,7 @@ try {
     }
     if (-not $ok) {
         Write-Output 'update failed, restoring the previous build'
+        Set-Content -Path $FailedFile -Value $Build
         robocopy $backup $Dest /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
     } else {
         Write-Output "updated $Dest"
@@ -66,6 +80,7 @@ try {
     Remove-Item -Force $Zip -ErrorAction SilentlyContinue
 } catch {
     Write-Output "update error: $_"
+    Set-Content -Path $FailedFile -Value $Build
 } finally {
     Start-Process -FilePath $Exe
     Stop-Transcript | Out-Null
@@ -145,6 +160,14 @@ void Updater::manifestFinished(QNetworkReply* reply)
     QString version = manifest["version"].toString();
     if (build <= currentBuild()) {
         qInfo() << "Up to date (latest build" << build << ")";
+        m_Busy = false;
+        return;
+    }
+
+    QFile failed(failedBuildFile());
+    if (failed.open(QIODevice::ReadOnly) && failed.readAll().trimmed().toLongLong() == build) {
+        qWarning() << "Build" << build << "failed to install before; waiting for a newer one."
+                   << "See" << QDir(updateDir()).filePath("apply-update.log");
         m_Busy = false;
         return;
     }
@@ -242,6 +265,8 @@ void Updater::tryApply()
         "-ProcId", QString::number(QCoreApplication::applicationPid()),
         "-Exe", exe,
         "-Log", log,
+        "-Build", QString::number(m_ReadyBuild),
+        "-FailedFile", QDir::toNativeSeparators(failedBuildFile()),
     };
     if (!QProcess::startDetached("powershell.exe", args)) {
         qWarning() << "Couldn't start the update helper";
