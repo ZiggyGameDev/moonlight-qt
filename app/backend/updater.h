@@ -21,6 +21,8 @@
 #include <QString>
 #include <QTimer>
 
+#include <atomic>
+
 class Updater : public QObject
 {
     Q_OBJECT
@@ -30,6 +32,15 @@ public:
     void start();
 
     static qint64 currentBuild();
+
+    // moonlight-fixed: a verified update is downloaded and waiting to go in. A running stream
+    // ends itself when it sees this (Session::exec), auto-reconnect waits, and the app restarts
+    // into the new build; the restarted app carries on reconnecting.
+    static bool updateReady() { return s_UpdateReady.load(); }
+
+    // moonlight-fixed: the update check made at startup has finished (or updates are off).
+    // The reconnect page waits for it so a newer build goes in before streaming starts.
+    static bool startupCheckDone() { return s_StartupCheckDone.load(); }
 
 signals:
     // Same shape as AutoUpdateChecker::onUpdateAvailable, for the existing toolbar button
@@ -43,6 +54,10 @@ private:
     void manifestFinished(QNetworkReply* reply);
     void downloadFinished(QNetworkReply* reply, QString sha256, qint64 size, qint64 build);
     bool installDirWritable() const;
+    void checkDone();
+
+    static std::atomic<bool> s_UpdateReady;
+    static std::atomic<bool> s_StartupCheckDone;
 
     QNetworkAccessManager* m_Nam;
     QTimer m_CheckTimer;

@@ -97,9 +97,18 @@ Updater::Updater(QObject* parent)
     m_CheckTimer.setInterval(k_CheckIntervalMs);
     connect(&m_CheckTimer, &QTimer::timeout, this, &Updater::check);
 
-    // Once an update is downloaded, look for a moment with no stream running
+    // Once an update is downloaded, apply it as soon as the stream (if any) has ended itself
     m_ApplyTimer.setInterval(5000);
     connect(&m_ApplyTimer, &QTimer::timeout, this, &Updater::tryApply);
+}
+
+std::atomic<bool> Updater::s_UpdateReady { false };
+std::atomic<bool> Updater::s_StartupCheckDone { false };
+
+void Updater::checkDone()
+{
+    m_Busy = false;
+    s_StartupCheckDone = true;
 }
 
 qint64 Updater::currentBuild()
@@ -112,14 +121,17 @@ void Updater::start()
     qInfo() << "moonlight-fixed build" << currentBuild() << "update manifest" << FIXED_UPDATE_URL;
     if (!qEnvironmentVariableIsEmpty("MOONLIGHT_NO_UPDATE")) {
         qInfo() << "Updates disabled by MOONLIGHT_NO_UPDATE";
+        s_StartupCheckDone = true;
         return;
     }
     if (currentBuild() == 0) {
         qInfo() << "Developer build (FIXED_BUILD=0): not checking for updates";
+        s_StartupCheckDone = true;
         return;
     }
     m_CheckTimer.start();
-    QTimer::singleShot(3000, this, &Updater::check);
+    // Check right away: the reconnect page holds off streaming until this check is done
+    QTimer::singleShot(0, this, &Updater::check);
 }
 
 bool Updater::installDirWritable() const
@@ -151,7 +163,7 @@ void Updater::manifestFinished(QNetworkReply* reply)
     reply->deleteLater();
     if (reply->error() != QNetworkReply::NoError) {
         qWarning() << "Update check failed:" << reply->errorString();
-        m_Busy = false;
+        checkDone();
         return;
     }
 
@@ -160,7 +172,7 @@ void Updater::manifestFinished(QNetworkReply* reply)
     QString version = manifest["version"].toString();
     if (build <= currentBuild()) {
         qInfo() << "Up to date (latest build" << build << ")";
-        m_Busy = false;
+        checkDone();
         return;
     }
 
@@ -168,7 +180,7 @@ void Updater::manifestFinished(QNetworkReply* reply)
     if (failed.open(QIODevice::ReadOnly) && failed.readAll().trimmed().toLongLong() == build) {
         qWarning() << "Build" << build << "failed to install before; waiting for a newer one."
                    << "See" << QDir(updateDir()).filePath("apply-update.log");
-        m_Busy = false;
+        checkDone();
         return;
     }
 
@@ -183,7 +195,7 @@ void Updater::manifestFinished(QNetworkReply* reply)
     qint64 size = (qint64)asset["size"].toDouble();
     if (url.isEmpty() || sha256.size() != 64 || size <= 0) {
         qInfo() << "Build" << build << "has no download for this machine";
-        m_Busy = false;
+        checkDone();
         return;
     }
 
@@ -194,7 +206,7 @@ void Updater::manifestFinished(QNetworkReply* reply)
     if (!installDirWritable()) {
         qInfo() << "Install folder isn't writable by this user, so not updating in place:"
                 << QCoreApplication::applicationDirPath();
-        m_Busy = false;
+        checkDone();
         return;
     }
 
@@ -210,12 +222,14 @@ void Updater::downloadFinished(QNetworkReply* reply, QString sha256, qint64 size
     m_Busy = false;
     if (reply->error() != QNetworkReply::NoError) {
         qWarning() << "Update download failed:" << reply->errorString();
+        checkDone();
         return;
     }
     QByteArray data = reply->readAll();
     QString actual = QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex();
     if (data.size() != size || actual != sha256) {
         qWarning() << "Update download doesn't match the manifest (size" << data.size() << "sha256" << actual << ")";
+        checkDone();
         return;
     }
 
@@ -225,11 +239,14 @@ void Updater::downloadFinished(QNetworkReply* reply, QString sha256, qint64 size
     QFile zip(zipPath);
     if (!zip.open(QIODevice::WriteOnly) || zip.write(data) != data.size()) {
         qWarning() << "Can't save the update to" << zipPath;
+        checkDone();
         return;
     }
     zip.close();
 
-    qInfo() << "Update build" << build << "downloaded; it goes in when no stream is running";
+    // moonlight-fixed: goes in right away; a running stream ends itself and reconnects after
+    qInfo() << "UPDATE: build" << build << "downloaded; installing now (a running stream is restarted)";
+    s_UpdateReady = true;
     m_ReadyBuild = build;
     m_ReadyZip = zipPath;
     m_CheckTimer.stop();
@@ -249,6 +266,9 @@ void Updater::tryApply()
     QFile script(scriptPath);
     if (!script.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         qWarning() << "Can't write" << scriptPath;
+        // Don't hold streams back for an update that can't go in
+        s_UpdateReady = false;
+        checkDone();
         return;
     }
     script.write(k_ApplyScript);
@@ -270,8 +290,12 @@ void Updater::tryApply()
     };
     if (!QProcess::startDetached("powershell.exe", args)) {
         qWarning() << "Couldn't start the update helper";
+        // Don't hold streams back for an update that can't go in
+        s_UpdateReady = false;
+        checkDone();
         return;
     }
     qInfo() << "Restarting into build" << m_ReadyBuild;
-    QCoreApplication::quit();
+    // We're on the updater thread; quit the app from the main thread
+    QMetaObject::invokeMethod(QCoreApplication::instance(), &QCoreApplication::quit, Qt::QueuedConnection);
 }

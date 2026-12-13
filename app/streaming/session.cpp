@@ -2,6 +2,7 @@
 #include "backend/logshipper.h"
 #include "backend/autoreconnect.h"
 #include "streaming/wifistreamingmode.h"
+#include "backend/updater.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
@@ -2386,6 +2387,15 @@ void Session::exec()
                 }
                 goto DispatchDeferredCleanup;
             }
+        }
+
+        // moonlight-fixed: a downloaded update goes in right away, even mid-stream. End the stream
+        // (auto-reconnect stays armed and the restarted app resumes it); the updater then restarts.
+        if (Updater::updateReady()) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "UPDATE: new build ready; ending the stream to install it (it reconnects after the restart)");
+            m_UnexpectedTermination = true;
+            goto DispatchDeferredCleanup;
         }
 
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)

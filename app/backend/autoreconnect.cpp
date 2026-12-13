@@ -3,9 +3,11 @@
 #include "backend/computermanager.h"
 #include "backend/nvapp.h"
 #include "backend/nvcomputer.h"
+#include "backend/updater.h"
 #include "streaming/session.h"
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QReadLocker>
 #include <QSettings>
 
@@ -125,6 +127,23 @@ void AutoReconnect::noteFailure(const QString& text)
 Session* AutoReconnect::tryCreateSession(ComputerManager* manager)
 {
     if (!m_Armed || manager == nullptr) {
+        return nullptr;
+    }
+
+    // An update is going in: Moonlight is about to restart (and will carry on reconnecting)
+    if (Updater::updateReady()) {
+        setStatus(tr("Installing a Moonlight update..."));
+        return nullptr;
+    }
+
+    // Let the startup update check finish first (up to 30 s), so a newer build goes in
+    // before we stream instead of interrupting the stream later
+    static QElapsedTimer s_SinceStart;
+    if (!s_SinceStart.isValid()) {
+        s_SinceStart.start();
+    }
+    if (!Updater::startupCheckDone() && s_SinceStart.elapsed() < 30000) {
+        setStatus(tr("Checking for Moonlight updates..."));
         return nullptr;
     }
 

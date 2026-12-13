@@ -1,7 +1,9 @@
 #include "autoupdatechecker.h"
 #include "updater.h"
 
+#include <QCoreApplication>
 #include <QNetworkReply>
+#include <QThread>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -41,10 +43,25 @@ void AutoUpdateChecker::start()
 
     // moonlight-fixed: updates come from the fork's releases (backend/updater.h), not
     // moonlight-stream.org, which would offer upstream builds without our fixes.
+    //
+    // The updater gets its own thread: the stream loop takes over the main thread and stops Qt
+    // event processing while streaming, and updates must still be checked for and downloaded
+    // then (the stream ends itself once one is ready, see Updater::updateReady()).
     {
-        auto updater = new Updater(this);
-        connect(updater, &Updater::onUpdateAvailable, this, &AutoUpdateChecker::onUpdateAvailable);
-        updater->start();
+        auto thread = new QThread(this);
+        thread->setObjectName("Updater");
+        connect(thread, &QThread::started, thread, [this]() {
+            // Runs on the updater thread, so the Updater and its timers/network live there
+            auto updater = new Updater();
+            connect(updater, &Updater::onUpdateAvailable, this, &AutoUpdateChecker::onUpdateAvailable,
+                    Qt::QueuedConnection);
+            updater->start();
+        }, Qt::DirectConnection);
+        connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, [thread]() {
+            thread->quit();
+            thread->wait(3000);
+        });
+        thread->start();
         return;
     }
 
