@@ -25,7 +25,7 @@ void BitrateAdapter::reset(int negotiatedKbps)
                 !qEnvironmentVariableIsSet("MOONLIGHT_FIXED_ABR");
     m_HostRefused = false;
     m_MaxKbps = negotiatedKbps;
-    m_MinKbps = qMax(2000, negotiatedKbps / 4);
+    m_MinKbps = qMin(negotiatedKbps, qMax(2000, negotiatedKbps / 4));
     m_CurrentKbps = negotiatedKbps;
     m_ModerateLossSeconds = 0;
     m_CleanSeconds = 0;
@@ -92,7 +92,9 @@ void BitrateAdapter::apply(int newKbps, const char* why, unsigned int rx, unsign
 
     int err = LiSendStreamBitrate(newKbps);
     if (err == -2) {
-        // Not our Sunshine (or a stock one): stop trying for this connection
+        // Old/GFE host or no encrypted control stream: stop trying for this connection.
+        // (A stock Sunshine accepts the message and ignores it; only the host's BITRATE: line
+        // confirms a change, hence "asked" in our log line.)
         m_HostRefused = true;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "ABR: host doesn't take bitrate changes; off for this stream");
         return;
@@ -104,7 +106,7 @@ void BitrateAdapter::apply(int newKbps, const char* why, unsigned int rx, unsign
 
     // incident.py parses this line
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "ABR: %d -> %d kbps (%s: netdrop %u of %u frames)",
+                "ABR: asked host %d -> %d kbps (%s: netdrop %u of %u frames)",
                 m_CurrentKbps, newKbps, why, drop, rx + drop);
 
     m_CurrentKbps = newKbps;

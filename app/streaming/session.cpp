@@ -1689,6 +1689,11 @@ bool Session::startConnectionAsync()
     QString verb = m_Computer->currentGameId != 0 ? "resume" : "launch";
     int appId = m_App.id;
     if (m_IsReconnectAttempt) {
+        // A new connection must not reuse the old input/control key: its nonces restart at 0
+        RAND_bytes(reinterpret_cast<unsigned char*>(m_StreamConfig.remoteInputAesKey),
+                   sizeof(m_StreamConfig.remoteInputAesKey));
+        RAND_bytes(reinterpret_cast<unsigned char*>(m_StreamConfig.remoteInputAesIv), 4);
+
         try {
             NvHTTP http(m_Computer);
             int currentGame = NvHTTP::getCurrentGame(http.getServerInfo(NvHTTP::NVLL_VERBOSE, true));
@@ -1837,7 +1842,24 @@ public:
     ReconnectScreen(SDL_Window* window, Overlay::OverlayManager& overlayManager)
         : m_OverlayManager(overlayManager)
     {
+        // Not in exclusive fullscreen: a renderer there would take over the display mode and
+        // cause a mode switch when it goes away. Elsewhere, prefer D3D11 (same API as the
+        // decoder's swap chain) over SDL's default D3D9 on Windows.
+        if ((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "AUTO-RECONNECT: exclusive fullscreen, not drawing the reconnect message");
+            m_OverlayManager.setOverlayRenderer(this);
+            return;
+        }
+#ifdef Q_OS_WIN32
+        const char* oldDriver = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
+        QByteArray oldDriverCopy = oldDriver ? QByteArray(oldDriver) : QByteArray();
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "direct3d11");
         m_Renderer = SDL_CreateRenderer(window, -1, 0);
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, oldDriver ? oldDriverCopy.constData() : nullptr);
+#else
+        m_Renderer = SDL_CreateRenderer(window, -1, 0);
+#endif
         if (m_Renderer == nullptr) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "AUTO-RECONNECT: can't draw the reconnect message: %s", SDL_GetError());
@@ -1933,7 +1955,7 @@ bool Session::tryReconnect()
     bool reconnected = false;
     m_ReconnectGiveUp = false;
 
-    // Esc, Ctrl+Alt+Shift+Q/E, closing the window or an app quit stops reconnecting
+    // Ctrl+Alt+Shift+Q/E, closing the window or an app quit stops reconnecting
     auto pumpEvents = [this, &cancelled]() {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -1947,10 +1969,8 @@ bool Session::tryReconnect()
                 }
                 break;
             case SDL_KEYDOWN:
-                if (ev.key.keysym.sym == SDLK_ESCAPE) {
-                    cancelled = true;
-                }
-                else if ((ev.key.keysym.sym == SDLK_q || ev.key.keysym.sym == SDLK_e) &&
+                // Not Esc: it's what people press at a frozen game, and it would end the stream
+                if ((ev.key.keysym.sym == SDLK_q || ev.key.keysym.sym == SDLK_e) &&
                          (ev.key.keysym.mod & KMOD_CTRL) && (ev.key.keysym.mod & KMOD_ALT) &&
                          (ev.key.keysym.mod & KMOD_SHIFT)) {
                     if (ev.key.keysym.sym == SDLK_e) {
@@ -1982,7 +2002,7 @@ bool Session::tryReconnect()
         while (!cancelled && !m_ReconnectGiveUp && budget.elapsed() < budgetMs) {
             attempts++;
 
-            QString text = tr("Connection lost. Reconnecting... (%1 s)\nPress Esc to stop")
+            QString text = tr("Connection lost. Reconnecting... (%1 s)\nCtrl+Alt+Shift+Q to stop")
                                .arg((budgetMs - budget.elapsed() + 999) / 1000);
             m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, text.toUtf8().constData());
             screen.draw();
