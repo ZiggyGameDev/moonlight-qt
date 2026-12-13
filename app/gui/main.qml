@@ -9,6 +9,7 @@ import AutoUpdateChecker 1.0
 import StreamingPreferences 1.0
 import SystemProperties 1.0
 import SdlGamepadKeyNavigation 1.0
+import AutoReconnect 1.0
 
 ApplicationWindow {
     property bool pollingActive: false
@@ -116,6 +117,12 @@ ApplicationWindow {
             // the initial view and pushing it to the StackView
             doEarlyInit()
             push(initialView)
+
+            // moonlight-fixed: the last stream wasn't quit on purpose, so carry on reconnecting
+            if (isGuiLaunch && AutoReconnect.armed) {
+                AutoReconnect.beginRound(qsTr("Moonlight started"))
+                push(Qt.createComponent("ReconnectSegue.qml").createObject(stackView))
+            }
         }
 
         onCurrentItemChanged: {

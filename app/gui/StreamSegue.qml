@@ -5,6 +5,7 @@ import QtQuick.Window 2.2
 import SdlGamepadKeyNavigation 1.0
 import Session 1.0
 import SystemProperties 1.0
+import AutoReconnect 1.0
 
 Item {
     property Session session
@@ -13,6 +14,7 @@ Item {
                                            qsTr("Starting %1...").arg(appName)
     property bool isResume : false
     property bool quitAfter : false
+    property bool streamWasRunning : false
 
     function stageStarting(stage)
     {
@@ -32,6 +34,8 @@ Item {
 
     function connectionStarted()
     {
+        streamWasRunning = true
+
         // Hide the UI contents so the user doesn't
         // see them briefly when we pop off the StackView
         stageSpinner.visible = false
@@ -67,6 +71,24 @@ Item {
 
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
+
+        // moonlight-fixed: unless the user quit on purpose (which pauses AutoReconnect),
+        // go to the reconnect page instead of the app grid and an error dialog
+        if (!quitAfter && AutoReconnect.armed) {
+            if (streamWasRunning) {
+                AutoReconnect.beginRound(streamSegueErrorDialog.text ? streamSegueErrorDialog.text : qsTr("The stream ended."))
+            }
+            else {
+                AutoReconnect.noteFailure(streamSegueErrorDialog.text)
+            }
+            streamSegueErrorDialog.text = ""
+
+            window.visible = true
+
+            var component = Qt.createComponent("ReconnectSegue.qml")
+            stackView.replace(stackView.currentItem, component.createObject(stackView), StackView.Immediate)
+            return
+        }
 
         // Pop the StreamSegue off the stack if this is a GUI-based app launch
         if (!quitAfter) {

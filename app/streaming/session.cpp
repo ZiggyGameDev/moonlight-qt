@@ -1,5 +1,6 @@
 #include "session.h"
 #include "backend/logshipper.h"
+#include "backend/autoreconnect.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
@@ -33,6 +34,8 @@
 #include <openssl/rand.h>
 
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QRunnable>
 #include <QThread>
 #include <QThreadPool>
@@ -1987,6 +1990,18 @@ void Session::exec()
     // (m_UnexpectedTermination is set back to true).
     m_UnexpectedTermination = false;
 
+    // moonlight-fixed: this stream (re)arms auto-reconnect to this PC and app
+    AutoReconnect::get()->streamStarted(m_Computer, m_App);
+
+    // moonlight-fixed: sleep/wake watchdog. The loop below wakes at least once a second, so
+    // a long gap between two turns means the laptop was asleep (or this process was frozen).
+    // After that the connection is dead, but ENet can take a minute to notice; drop it now so
+    // auto-reconnect can start a fresh stream.
+    qint64 watchdogLastWallMs = QDateTime::currentMSecsSinceEpoch();
+    QElapsedTimer watchdogMonotonic;
+    watchdogMonotonic.start();
+    qint64 watchdogLastMonoMs = 0;
+
     // Start rich presence to indicate we're in game
     RichPresenceManager presence(*m_Preferences, m_App.name);
 
@@ -2000,6 +2015,23 @@ void Session::exec()
     // because we want to suspend all Qt processing until the stream is over.
     SDL_Event event;
     for (;;) {
+        {
+            qint64 wallNow = QDateTime::currentMSecsSinceEpoch();
+            qint64 monoNow = watchdogMonotonic.elapsed();
+            qint64 gapMs = qMax(wallNow - watchdogLastWallMs, monoNow - watchdogLastMonoMs);
+            watchdogLastWallMs = wallNow;
+            watchdogLastMonoMs = monoNow;
+
+            if (gapMs >= 8000) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "SLEEP/WAKE: stream loop was stopped for %lld ms (laptop asleep?); dropping the dead stream to reconnect",
+                            (long long)gapMs);
+                m_UnexpectedTermination = true;
+                emit displayLaunchError(tr("The connection was lost while this computer was asleep."));
+                goto DispatchDeferredCleanup;
+            }
+        }
+
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)
         // SDL 2.0.18 has a proper wait event implementation that uses platform
         // support to block on events rather than polling on Windows, macOS, X11,
@@ -2094,6 +2126,10 @@ void Session::exec()
                 break;
             case SDL_WINDOWEVENT_LEAVE:
                 m_InputHandler->notifyMouseLeave();
+                break;
+            case SDL_WINDOWEVENT_CLOSE:
+                // moonlight-fixed: closing the stream window is a deliberate quit
+                AutoReconnect::get()->pause("stream window closed");
                 break;
             }
 

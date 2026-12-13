@@ -69,6 +69,7 @@
 #include "settings/streamingpreferences.h"
 #include "gui/sdlgamepadkeynavigation.h"
 #include "backend/logshipper.h"
+#include "backend/autoreconnect.h"
 
 #if defined(Q_OS_WIN32)
 #define IS_UNSPECIFIED_HANDLE(x) ((x) == INVALID_HANDLE_VALUE || (x) == NULL)
@@ -1005,6 +1006,14 @@ int main(int argc, char *argv[])
                                                       [](QQmlEngine* qmlEngine, QJSEngine*) -> QObject* {
                                                           return new SdlGamepadKeyNavigation(StreamingPreferences::get(qmlEngine));
                                                       });
+    // moonlight-fixed: keep reconnecting to the last PC (see autoreconnect.h)
+    qmlRegisterSingletonType<AutoReconnect>("AutoReconnect", 1, 0,
+                                            "AutoReconnect",
+                                            [](QQmlEngine*, QJSEngine*) -> QObject* {
+                                                QObject* obj = AutoReconnect::get();
+                                                QQmlEngine::setObjectOwnership(obj, QQmlEngine::CppOwnership);
+                                                return obj;
+                                            });
     qmlRegisterSingletonType<StreamingPreferences>("StreamingPreferences", 1, 0,
                                                    "StreamingPreferences",
                                                    [](QQmlEngine* qmlEngine, QJSEngine*) -> QObject* {

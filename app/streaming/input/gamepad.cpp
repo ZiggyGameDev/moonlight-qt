@@ -1,4 +1,5 @@
 #include "streaming/session.h"
+#include "backend/autoreconnect.h"
 
 #include <Limelight.h>
 #include "SDL_compat.h"
@@ -393,6 +394,9 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
     if (state->buttons == (PLAY_FLAG | BACK_FLAG | LB_FLAG | RB_FLAG) && qgetenv("NO_GAMEPAD_QUIT") != "1") {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected quit gamepad button combo");
+
+        // moonlight-fixed: a deliberate quit stops auto-reconnect until the next stream
+        AutoReconnect::get()->pause("gamepad quit combo");
 
         // Push a quit event to the main loop
         SDL_Event event;

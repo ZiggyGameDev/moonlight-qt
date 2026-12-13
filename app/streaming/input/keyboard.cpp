@@ -1,4 +1,5 @@
 #include "streaming/session.h"
+#include "backend/autoreconnect.h"
 
 #include <Limelight.h>
 #include "SDL_compat.h"
@@ -31,6 +32,9 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
     case KeyComboQuit:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected quit key combo");
+
+        // moonlight-fixed: a deliberate quit stops auto-reconnect until the next stream
+        AutoReconnect::get()->pause("Ctrl+Alt+Shift+Q");
 
         // Push a quit event to the main loop
         SDL_Event event;
@@ -154,6 +158,8 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
     case KeyComboQuitAndExit:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected quitAndExit key combo");
+
+        AutoReconnect::get()->pause("Ctrl+Alt+Shift+E");
 
         // Indicate that we want to exit afterwards
         Session::get()->setShouldExit(true);

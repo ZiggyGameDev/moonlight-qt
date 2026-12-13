@@ -201,6 +201,7 @@ SOURCES += \
     backend/autoupdatechecker.cpp \
     backend/logshipper.cpp \
     backend/updater.cpp \
+    backend/autoreconnect.cpp \
     path.cpp \
     settings/mappingmanager.cpp \
     gui/sdlgamepadkeynavigation.cpp \
@@ -242,6 +243,7 @@ HEADERS += \
     backend/autoupdatechecker.h \
     backend/logshipper.h \
     backend/updater.h \
+    backend/autoreconnect.h \
     path.h \
     settings/mappingmanager.h \
     gui/sdlgamepadkeynavigation.h \
