@@ -1820,8 +1820,15 @@ bool Session::startConnectionAsync()
                                                                          false);
     }
 
-    int err = LiStartConnection(&hostInfo, &m_StreamConfig, &k_ConnCallbacks,
-                                &m_VideoCallbacks, &m_AudioCallbacks,
+    // moonlight-fixed: hand LiStartConnection() copies. It fills missing callbacks with
+    // placeholders in the struct it's given, so on an in-window reconnect m_VideoCallbacks
+    // would carry a placeholder submitDecodeUnit next to CAPABILITY_PULL_RENDERER and every
+    // attempt was rejected ("CAPABILITY_PULL_RENDERER cannot be set with a submitDecodeUnit callback").
+    CONNECTION_LISTENER_CALLBACKS connCallbacks = k_ConnCallbacks;
+    DECODER_RENDERER_CALLBACKS videoCallbacks = m_VideoCallbacks;
+    AUDIO_RENDERER_CALLBACKS audioCallbacks = m_AudioCallbacks;
+    int err = LiStartConnection(&hostInfo, &m_StreamConfig, &connCallbacks,
+                                &videoCallbacks, &audioCallbacks,
                                 NULL, 0, NULL, 0);
     if (err != 0) {
         // We already displayed an error dialog in the stage failure
