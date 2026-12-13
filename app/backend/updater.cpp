@@ -42,11 +42,40 @@ static const char* k_ApplyScript = R"PS(
 param([string]$Zip, [string]$Dest, [int]$ProcId, [string]$Exe, [string]$Log, [string]$Build, [string]$FailedFile)
 $ErrorActionPreference = 'Stop'
 Start-Transcript -Path $Log -Append | Out-Null
+# Only one update helper at a time (two Moonlight windows can each start one)
+$mutex = New-Object System.Threading.Mutex($false, 'Local\MoonlightFixedUpdate')
+$haveMutex = $false
+$failed = $false
 try {
-    try { Wait-Process -Id $ProcId -Timeout 60 } catch {}
+    try { $haveMutex = $mutex.WaitOne(180000) } catch [System.Threading.AbandonedMutexException] { $haveMutex = $true }
+    if (-not $haveMutex) { throw "another update helper is still running" }
+    Write-Output "$(Get-Date -Format s) installing build $Build into $Dest"
+
+    # Never put an older build over a newer one (a second helper may run after the first)
+    $marker = Join-Path $Dest 'fixed-build.txt'
+    if ((Test-Path $marker) -and ([int64]((Get-Content $marker -Raw).Trim()) -ge [int64]$Build)) {
+        Write-Output "build $((Get-Content $marker -Raw).Trim()) is already installed; nothing to do"
+        return
+    }
+
+    # Wait for every Moonlight running from this folder to exit (not just the one that started
+    # us), then close any that are left: they'd keep the files locked
+    try { Wait-Process -Id $ProcId -Timeout 30 } catch {}
+    $deadline = (Get-Date).AddSeconds(30)
+    while ($true) {
+        $running = @(Get-Process -Name Moonlight -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Dest, [StringComparison]::OrdinalIgnoreCase) })
+        if ($running.Count -eq 0) { break }
+        if ((Get-Date) -gt $deadline) {
+            Write-Output "closing Moonlight still running from $Dest (pid $($running.Id -join ', '))"
+            $running | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            break
+        }
+        Start-Sleep -Milliseconds 500
+    }
     Start-Sleep -Milliseconds 500
 
-    $stage = Join-Path $env:TEMP 'moonlight-fixed-update\stage'
+    $stage = Join-Path $env:TEMP "moonlight-fixed-update\stage-$Build"
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
     # Not Expand-Archive: a PowerShell 7 module path inherited from the parent breaks it
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -60,29 +89,45 @@ try {
     robocopy $Dest $backup /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
 
     $ok = $false
-    for ($i = 0; $i -lt 15 -and -not $ok; $i++) {
+    for ($i = 0; $i -lt 20 -and -not $ok; $i++) {
         try {
             Copy-Item -Path (Join-Path $src '*') -Destination $Dest -Recurse -Force
             $ok = $true
         } catch {
             Write-Output "copy attempt $i failed: $_"
+            Get-Process -Name Moonlight -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Dest, [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 1
         }
     }
     if (-not $ok) {
         Write-Output 'update failed, restoring the previous build'
-        Set-Content -Path $FailedFile -Value $Build
+        $failed = $true
         robocopy $backup $Dest /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
     } else {
-        Write-Output "updated $Dest"
+        Set-Content -Path $marker -Value $Build
+        Write-Output "updated $Dest to build $Build"
+        Remove-Item -Force $FailedFile -ErrorAction SilentlyContinue
     }
     Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
     Remove-Item -Force $Zip -ErrorAction SilentlyContinue
 } catch {
     Write-Output "update error: $_"
-    Set-Content -Path $FailedFile -Value $Build
+    $failed = $true
 } finally {
-    Start-Process -FilePath $Exe
+    if ($failed) {
+        # "<build> <tries>": the app gives a build 3 tries before waiting for a newer one
+        $tries = 1
+        if (Test-Path $FailedFile) {
+            $prev = (Get-Content $FailedFile -Raw).Trim() -split '\s+'
+            if ($prev[0] -eq $Build -and $prev.Count -gt 1) { $tries = [int]$prev[1] + 1 }
+        }
+        Set-Content -Path $FailedFile -Value "$Build $tries"
+    }
+    if ($haveMutex) { $mutex.ReleaseMutex() }
+    # Start Moonlight unless one is already running from this folder
+    if (-not @(Get-Process -Name Moonlight -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Dest, [StringComparison]::OrdinalIgnoreCase) }).Count) {
+        Start-Process -FilePath $Exe
+    }
     Stop-Transcript | Out-Null
 }
 )PS";
@@ -119,6 +164,28 @@ qint64 Updater::currentBuild()
 void Updater::start()
 {
     qInfo() << "moonlight-fixed build" << currentBuild() << "update manifest" << FIXED_UPDATE_URL;
+
+    // moonlight-fixed: the update helper's log lives in this machine's %TEMP%; copy what the
+    // last run wrote into our log (which is shipped to the host) so failures can be read there
+    {
+        QString logPath = QDir(updateDir()).filePath("apply-update.log");
+        QFile helperLog(logPath);
+        if (helperLog.exists() && helperLog.open(QIODevice::ReadOnly)) {
+            QStringList lines = QString::fromUtf8(helperLog.readAll()).split('\n');
+            helperLog.close();
+            int first = qMax(0, (int)lines.size() - 60);
+            for (int i = first; i < lines.size(); i++) {
+                QString line = lines[i].trimmed();
+                // Skip the transcript's ***** banner lines
+                if (!line.isEmpty() && !line.startsWith("*****")) {
+                    qInfo().noquote() << "UPDATE-HELPER:" << line;
+                }
+            }
+            QFile::remove(logPath + ".old");
+            QFile::rename(logPath, logPath + ".old");
+        }
+    }
+
     if (!qEnvironmentVariableIsEmpty("MOONLIGHT_NO_UPDATE")) {
         qInfo() << "Updates disabled by MOONLIGHT_NO_UPDATE";
         s_StartupCheckDone = true;
@@ -176,8 +243,13 @@ void Updater::manifestFinished(QNetworkReply* reply)
         return;
     }
 
+    // "<build> <tries>" (older helpers wrote just "<build>", meaning one failed try)
     QFile failed(failedBuildFile());
-    if (failed.open(QIODevice::ReadOnly) && failed.readAll().trimmed().toLongLong() == build) {
+    QStringList failedParts = failed.open(QIODevice::ReadOnly)
+            ? QString::fromUtf8(failed.readAll()).simplified().split(' ', Qt::SkipEmptyParts)
+            : QStringList();
+    int failedTries = failedParts.size() > 1 ? failedParts[1].toInt() : 1;
+    if (!failedParts.isEmpty() && failedParts[0].toLongLong() == build && failedTries >= 3) {
         qWarning() << "Build" << build << "failed to install before; waiting for a newer one."
                    << "See" << QDir(updateDir()).filePath("apply-update.log");
         checkDone();
