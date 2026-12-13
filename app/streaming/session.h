@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMap>
+#include <atomic>
 #include <QSemaphore>
 #include <QQuickWindow>
 
@@ -11,6 +12,9 @@
 #include "video/decoder.h"
 #include "audio/renderers/renderer.h"
 #include "video/overlaymanager.h"
+#include "bitrateadapter.h"
+
+class WifiStreamingMode;
 
 class SupportedVideoFormatList : public QList<int>
 {
@@ -115,6 +119,12 @@ public:
     static Session* get()
     {
         return s_ActiveSession;
+    }
+
+    // moonlight-fixed: adaptive bitrate, fed by the decoder's per-second stats
+    BitrateAdapter& getBitrateAdapter()
+    {
+        return m_BitrateAdapter;
     }
 
     Overlay::OverlayManager& getOverlayManager()
@@ -241,6 +251,23 @@ private:
 
     static
     int drSubmitDecodeUnit(PDECODE_UNIT du);
+
+    // moonlight-fixed: in-window reconnect (idea from Moonlight V+). When a running stream
+    // drops for a network-ish reason, keep the stream window open and quietly start a new
+    // connection to the same host (resuming its app) for up to ~30 s. If that fails, the
+    // session ends and StreamSegue hands over to the reconnect page (AutoReconnect).
+    bool tryReconnect();
+    static QString terminationText(int errorCode);
+
+    enum { RS_INACTIVE = 0, RS_ATTEMPT = 1, RS_ATTEMPT_TERMINATED = 2 };
+    std::atomic<int> m_ReconnectState { RS_INACTIVE };
+    std::atomic<bool> m_ReceivedVideo { false };        // a frame arrived on this connection
+    std::atomic<bool> m_ConnectionInterrupted { false }; // clConnectionTerminated wants a reconnect
+    bool m_IsReconnectAttempt = false;                  // startConnectionAsync(): quiet resume
+    QString m_LastTerminationText;
+    bool m_ReconnectGiveUp = false;                     // host has nothing to resume
+    BitrateAdapter m_BitrateAdapter;
+    WifiStreamingMode* m_WifiMode = nullptr;
 
     StreamingPreferences* m_Preferences;
     bool m_IsFullScreen;

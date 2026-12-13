@@ -821,6 +821,11 @@ void FFmpegVideoDecoder::logWindowStats(const VIDEO_STATS& s)
                 s.decodedFrames ? (double)s.totalDecodeTimeUs / s.decodedFrames / 1000.0 : 0.0,
                 s.renderedFrames ? (double)s.totalRenderTimeUs / s.renderedFrames / 1000.0 : 0.0,
                 rtt, rttVar, m_BwTracker.GetAverageMbps());
+
+    // moonlight-fixed: adaptive bitrate decides from the same numbers
+    if (Session* session = Session::get()) {
+        session->getBitrateAdapter().onSecond(s.receivedFrames, s.networkDroppedFrames);
+    }
 }
 
 void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, int length)

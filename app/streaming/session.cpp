@@ -1,6 +1,7 @@
 #include "session.h"
 #include "backend/logshipper.h"
 #include "backend/autoreconnect.h"
+#include "streaming/wifistreamingmode.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
@@ -80,11 +81,22 @@ void Session::clStageStarting(int stage)
     // We know this is called on the same thread as LiStartConnection()
     // which happens to be the main thread, so it's cool to interact
     // with the GUI in these callbacks.
+    if (s_ActiveSession->m_IsReconnectAttempt) {
+        // moonlight-fixed: quiet in-window reconnect; the GUI isn't showing
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "AUTO-RECONNECT: starting %s", LiGetStageName(stage));
+        return;
+    }
     emit s_ActiveSession->stageStarting(QString::fromLocal8Bit(LiGetStageName(stage)));
 }
 
 void Session::clStageFailed(int stage, int errorCode)
 {
+    if (s_ActiveSession->m_IsReconnectAttempt) {
+        // moonlight-fixed: quiet in-window reconnect; no port test or error dialog
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "AUTO-RECONNECT: %s failed: %d", LiGetStageName(stage), errorCode);
+        return;
+    }
+
     // Perform the port test now, while we're on the async connection thread and not blocking the UI.
     unsigned int portFlags = LiGetPortFlagsFromStage(stage);
     s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
@@ -94,57 +106,81 @@ void Session::clStageFailed(int stage, int errorCode)
     emit s_ActiveSession->stageFailed(QString::fromLocal8Bit(LiGetStageName(stage)), errorCode, QString(failingPorts));
 }
 
-void Session::clConnectionTerminated(int errorCode)
+QString Session::terminationText(int errorCode)
 {
-    unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
-    s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
-
-    // Display the termination dialog if this was not intended
     switch (errorCode) {
     case ML_ERROR_GRACEFUL_TERMINATION:
-        break;
+        return QString();
 
-    case ML_ERROR_NO_VIDEO_TRAFFIC:
-        s_ActiveSession->m_UnexpectedTermination = true;
-
+    case ML_ERROR_NO_VIDEO_TRAFFIC: {
+        unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
         char ports[128];
         SDL_assert(portFlags != 0);
         LiStringifyPortFlags(portFlags, ", ", ports, sizeof(ports));
-        emit s_ActiveSession->displayLaunchError(tr("No video received from host.") + "\n\n"+
-                                                 tr("Check your firewall and port forwarding rules for port(s): %1").arg(ports));
-        break;
+        return tr("No video received from host.") + "\n\n"+
+               tr("Check your firewall and port forwarding rules for port(s): %1").arg(ports);
+    }
 
     case ML_ERROR_NO_VIDEO_FRAME:
-        s_ActiveSession->m_UnexpectedTermination = true;
-        emit s_ActiveSession->displayLaunchError(tr("Your network connection isn't performing well. Reduce your video bitrate setting or try a faster connection."));
-        break;
+        return tr("Your network connection isn't performing well. Reduce your video bitrate setting or try a faster connection.");
 
     case ML_ERROR_PROTECTED_CONTENT:
     case ML_ERROR_UNEXPECTED_EARLY_TERMINATION:
-        s_ActiveSession->m_UnexpectedTermination = true;
-        emit s_ActiveSession->displayLaunchError(tr("Something went wrong on your host PC when starting the stream.") + "\n\n" +
-                                                 tr("Make sure you don't have any DRM-protected content open on your host PC. You can also try restarting your host PC."));
-        break;
+        return tr("Something went wrong on your host PC when starting the stream.") + "\n\n" +
+               tr("Make sure you don't have any DRM-protected content open on your host PC. You can also try restarting your host PC.");
 
     case ML_ERROR_FRAME_CONVERSION:
-        s_ActiveSession->m_UnexpectedTermination = true;
-        emit s_ActiveSession->displayLaunchError(tr("The host PC reported a fatal video encoding error.") + "\n\n" +
-                                                 tr("Try disabling HDR mode, changing the streaming resolution, or changing your host PC's display resolution."));
-        break;
+        return tr("The host PC reported a fatal video encoding error.") + "\n\n" +
+               tr("Try disabling HDR mode, changing the streaming resolution, or changing your host PC's display resolution.");
 
-    default:
-        s_ActiveSession->m_UnexpectedTermination = true;
-
+    default: {
         // We'll assume large errors are hex values
         bool hexError = qAbs(errorCode) > 1000;
-        emit s_ActiveSession->displayLaunchError(tr("Connection terminated") + "\n\n" +
-                                                 tr("Error code: %1").arg(errorCode, hexError ? 8 : 0, hexError ? 16 : 10, QChar('0')));
-        break;
+        return tr("Connection terminated") + "\n\n" +
+               tr("Error code: %1").arg(errorCode, hexError ? 8 : 0, hexError ? 16 : 10, QChar('0'));
+    }
+    }
+}
+
+void Session::clConnectionTerminated(int errorCode)
+{
+    Session* session = s_ActiveSession;
+
+    // moonlight-fixed: a connection started by tryReconnect() failed; it handles that itself
+    if (session->m_ReconnectState.load() != RS_INACTIVE) {
+        session->m_ReconnectState = RS_ATTEMPT_TERMINATED;
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "AUTO-RECONNECT: reconnect attempt's connection terminated: %d",
+                    errorCode);
+        return;
     }
 
     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                  "Connection terminated: %d",
                  errorCode);
+
+    // moonlight-fixed: if a running stream dropped for anything but a deliberate quit or a
+    // fatal host error, try to reconnect inside the stream window first (see tryReconnect())
+    bool recoverable = errorCode != ML_ERROR_GRACEFUL_TERMINATION &&
+                       errorCode != ML_ERROR_PROTECTED_CONTENT &&
+                       errorCode != ML_ERROR_FRAME_CONVERSION;
+    if (errorCode != ML_ERROR_GRACEFUL_TERMINATION) {
+        session->m_UnexpectedTermination = true;
+    }
+    if (recoverable && session->m_ReceivedVideo.load() && !session->m_ShouldExit &&
+            AutoReconnect::get()->armed() && !session->m_ConnectionInterrupted.exchange(true)) {
+        session->m_LastTerminationText = terminationText(errorCode);
+    }
+    else {
+        unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
+        session->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+
+        // Display the termination dialog if this was not intended
+        QString text = terminationText(errorCode);
+        if (!text.isEmpty()) {
+            emit session->displayLaunchError(text);
+        }
+    }
 
     // Push a quit event to the main loop
     SDL_Event event;
@@ -363,6 +399,9 @@ int Session::drSubmitDecodeUnit(PDECODE_UNIT du)
     // that means the decoder is about to be destroyed, so we can
     // safely return DR_OK and wait for the IDR frame request by
     // the decoder reinitialization code.
+
+    // moonlight-fixed: video has flowed on this connection (allows in-window reconnects)
+    s_ActiveSession->m_ReceivedVideo.store(true, std::memory_order_relaxed);
 
     if (SDL_TryLockMutex(s_ActiveSession->m_DecoderLock) == 0) {
         IVideoDecoder* decoder = s_ActiveSession->m_VideoDecoder;
@@ -1616,7 +1655,8 @@ bool Session::startConnectionAsync()
 {
     // The UI should have ensured the old game was already quit
     // if we decide to stream a different game.
-    Q_ASSERT(m_Computer->currentGameId == 0 ||
+    Q_ASSERT(m_IsReconnectAttempt ||
+             m_Computer->currentGameId == 0 ||
              m_Computer->currentGameId == m_App.id);
 
     bool enableGameOptimizations;
@@ -1644,20 +1684,53 @@ bool Session::startConnectionAsync()
 
     QString rtspSessionUrl;
 
+    // moonlight-fixed: an in-window reconnect resumes whatever is still running on the host.
+    // If nothing is (Sunshine restarted), give up here and let the reconnect page relaunch it.
+    QString verb = m_Computer->currentGameId != 0 ? "resume" : "launch";
+    int appId = m_App.id;
+    if (m_IsReconnectAttempt) {
+        try {
+            NvHTTP http(m_Computer);
+            int currentGame = NvHTTP::getCurrentGame(http.getServerInfo(NvHTTP::NVLL_VERBOSE, true));
+            if (currentGame == 0) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "AUTO-RECONNECT: nothing is running on the host anymore; leaving it to the reconnect page");
+                m_ReconnectGiveUp = true;
+                return false;
+            }
+            verb = "resume";
+            appId = currentGame;
+        } catch (const GfeHttpResponseException& e) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "AUTO-RECONNECT: serverinfo failed: %s", qPrintable(e.toQString()));
+            return false;
+        } catch (const QtNetworkReplyException& e) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "AUTO-RECONNECT: host not answering: %s", qPrintable(e.toQString()));
+            return false;
+        }
+    }
+
     try {
         NvHTTP http(m_Computer);
-        http.startApp(m_Computer->currentGameId != 0 ? "resume" : "launch",
+        http.startApp(verb,
                       m_Computer->isNvidiaServerSoftware,
-                      m_App.id, &m_StreamConfig,
+                      appId, &m_StreamConfig,
                       enableGameOptimizations,
                       m_Preferences->playAudioOnHost,
                       m_InputHandler->getAttachedGamepadMask(),
                       !m_Preferences->multiController,
                       rtspSessionUrl);
     } catch (const GfeHttpResponseException& e) {
+        if (m_IsReconnectAttempt) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "AUTO-RECONNECT: host refused resume: %s", qPrintable(e.toQString()));
+            return false;
+        }
         emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
         return false;
     } catch (const QtNetworkReplyException& e) {
+        if (m_IsReconnectAttempt) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "AUTO-RECONNECT: resume request failed: %s", qPrintable(e.toQString()));
+            return false;
+        }
         emit displayLaunchError(e.toQString());
         return false;
     }
@@ -1750,8 +1823,248 @@ bool Session::startConnectionAsync()
         return false;
     }
 
-    emit connectionStarted();
+    if (!m_IsReconnectAttempt) {
+        emit connectionStarted();
+    }
     return true;
+}
+
+// moonlight-fixed: draws the status overlay text ("Reconnecting...") centered on a black
+// stream window while there is no decoder (and so no renderer) to draw it.
+class ReconnectScreen : public Overlay::IOverlayRenderer
+{
+public:
+    ReconnectScreen(SDL_Window* window, Overlay::OverlayManager& overlayManager)
+        : m_OverlayManager(overlayManager)
+    {
+        m_Renderer = SDL_CreateRenderer(window, -1, 0);
+        if (m_Renderer == nullptr) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "AUTO-RECONNECT: can't draw the reconnect message: %s", SDL_GetError());
+        }
+        m_OverlayManager.setOverlayRenderer(this);
+    }
+
+    ~ReconnectScreen() override
+    {
+        m_OverlayManager.setOverlayRenderer(nullptr);
+        if (m_Texture != nullptr) {
+            SDL_DestroyTexture(m_Texture);
+        }
+        if (m_Renderer != nullptr) {
+            SDL_DestroyRenderer(m_Renderer);
+        }
+    }
+
+    void notifyOverlayUpdated(Overlay::OverlayType) override
+    {
+        // We pull the new surface in draw() on the main thread
+    }
+
+    void draw()
+    {
+        if (m_Renderer == nullptr) {
+            return;
+        }
+
+        SDL_Surface* surface = m_OverlayManager.getUpdatedOverlaySurface(Overlay::OverlayStatusUpdate);
+        if (surface != nullptr) {
+            if (m_Texture != nullptr) {
+                SDL_DestroyTexture(m_Texture);
+            }
+            m_Texture = SDL_CreateTextureFromSurface(m_Renderer, surface);
+            m_TextureRect = { 0, 0, surface->w, surface->h };
+            SDL_FreeSurface(surface);
+        }
+
+        SDL_SetRenderDrawColor(m_Renderer, 0, 0, 0, 255);
+        SDL_RenderClear(m_Renderer);
+        if (m_Texture != nullptr) {
+            int w, h;
+            SDL_GetRendererOutputSize(m_Renderer, &w, &h);
+            SDL_Rect dst = m_TextureRect;
+            dst.x = (w - dst.w) / 2;
+            dst.y = (h - dst.h) / 2;
+            SDL_RenderCopy(m_Renderer, m_Texture, nullptr, &dst);
+        }
+        SDL_RenderPresent(m_Renderer);
+    }
+
+private:
+    Overlay::OverlayManager& m_OverlayManager;
+    SDL_Renderer* m_Renderer = nullptr;
+    SDL_Texture* m_Texture = nullptr;
+    SDL_Rect m_TextureRect = {};
+};
+
+// moonlight-fixed: in-window reconnect, combining Moonlight V+'s approach (keep the stream
+// window, retry with 1-2-4-8 s backoff, release held keys, recreate the decoder through the
+// normal reset path) with ours (AutoReconnect's reconnect page takes over when this gives up).
+// Runs on the main thread from the SDL loop. Returns true if the stream is running again.
+bool Session::tryReconnect()
+{
+    const qint64 budgetMs = 30000;
+
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                "AUTO-RECONNECT: stream dropped; reconnecting in the stream window (up to %lld s)",
+                (long long)(budgetMs / 1000));
+
+    // Let go of every key/button on the host while the old control stream may still be alive,
+    // so nothing stays held down on the host while we're gone
+    m_InputHandler->raiseAllKeys();
+
+    // The decoder may only be used between LiStartConnection() and LiStopConnection()
+    SDL_LockMutex(m_DecoderLock);
+    delete m_VideoDecoder;
+    m_VideoDecoder = nullptr;
+    SDL_UnlockMutex(m_DecoderLock);
+
+    LiStopConnection();
+
+    // Whatever quit event the dead connection queued is handled by this reconnect
+    SDL_FlushEvent(SDL_QUIT);
+    m_ConnectionInterrupted = false;
+
+    QElapsedTimer budget;
+    budget.start();
+    int backoffMs = 1000;
+    int attempts = 0;
+    bool cancelled = false;
+    bool reconnected = false;
+    m_ReconnectGiveUp = false;
+
+    // Esc, Ctrl+Alt+Shift+Q/E, closing the window or an app quit stops reconnecting
+    auto pumpEvents = [this, &cancelled]() {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            switch (ev.type) {
+            case SDL_QUIT:
+                cancelled = true;
+                break;
+            case SDL_WINDOWEVENT:
+                if (ev.window.event == SDL_WINDOWEVENT_CLOSE) {
+                    cancelled = true;
+                }
+                break;
+            case SDL_KEYDOWN:
+                if (ev.key.keysym.sym == SDLK_ESCAPE) {
+                    cancelled = true;
+                }
+                else if ((ev.key.keysym.sym == SDLK_q || ev.key.keysym.sym == SDLK_e) &&
+                         (ev.key.keysym.mod & KMOD_CTRL) && (ev.key.keysym.mod & KMOD_ALT) &&
+                         (ev.key.keysym.mod & KMOD_SHIFT)) {
+                    if (ev.key.keysym.sym == SDLK_e) {
+                        m_ShouldExit = true;
+                    }
+                    cancelled = true;
+                }
+                break;
+            case SDL_USEREVENT:
+                if (ev.user.code == SDL_CODE_FLUSH_WINDOW_EVENT_BARRIER) {
+                    m_FlushingWindowEventsRef--;
+                }
+                break;
+            case SDL_CONTROLLERDEVICEADDED:
+            case SDL_CONTROLLERDEVICEREMOVED:
+                m_InputHandler->handleControllerDeviceEvent(&ev.cdevice);
+                break;
+            case SDL_JOYDEVICEADDED:
+                m_InputHandler->handleJoystickArrivalEvent(&ev.jdevice);
+                break;
+            }
+        }
+    };
+
+    {
+        ReconnectScreen screen(m_Window, m_OverlayManager);
+        m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
+
+        while (!cancelled && !m_ReconnectGiveUp && budget.elapsed() < budgetMs) {
+            attempts++;
+
+            QString text = tr("Connection lost. Reconnecting... (%1 s)\nPress Esc to stop")
+                               .arg((budgetMs - budget.elapsed() + 999) / 1000);
+            m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, text.toUtf8().constData());
+            screen.draw();
+
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "AUTO-RECONNECT: in-window attempt %d", attempts);
+
+            m_ReceivedVideo = false;
+            m_AsyncConnectionSuccess = false;
+            m_IsReconnectAttempt = true;
+            m_ReconnectState = RS_ATTEMPT;
+
+            AsyncConnectionStartThread thread(this);
+            thread.start();
+            bool interrupted = false;
+            while (!thread.wait(20)) {
+                pumpEvents();
+                if ((cancelled || budget.elapsed() >= budgetMs) && !interrupted) {
+                    LiInterruptConnection();
+                    interrupted = true;
+                }
+                screen.draw();
+            }
+
+            int expected = RS_ATTEMPT;
+            if (!cancelled && m_AsyncConnectionSuccess &&
+                    m_ReconnectState.compare_exchange_strong(expected, RS_INACTIVE)) {
+                reconnected = true;
+                break;
+            }
+
+            // This attempt failed: clean it up and back off
+            LiStopConnection();
+
+            QElapsedTimer backoff;
+            backoff.start();
+            while (!cancelled && !m_ReconnectGiveUp && backoff.elapsed() < backoffMs &&
+                   budget.elapsed() < budgetMs) {
+                pumpEvents();
+                screen.draw();
+                SDL_Delay(20);
+            }
+            backoffMs = qMin(backoffMs * 2, 8000);
+        }
+
+        m_IsReconnectAttempt = false;
+        m_ReconnectState = RS_INACTIVE;
+    }
+    m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, false);
+
+    if (reconnected) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "AUTO-RECONNECT: reconnected in the stream window after %d attempt(s), %lld ms",
+                    attempts, (long long)budget.elapsed());
+
+        // moonlight-common-c already called drSetup() for the new connection;
+        // create the decoder through the normal reset path (which also requests an IDR frame)
+        SDL_Event resetEvent = {};
+        resetEvent.type = SDL_RENDER_DEVICE_RESET;
+        SDL_PushEvent(&resetEvent);
+
+        m_UnexpectedTermination = false;
+
+        // The new connection starts at the negotiated bitrate again
+        m_BitrateAdapter.reset(m_StreamConfig.bitrate);
+        return true;
+    }
+
+    // Never ask the host to quit the app on the way out of a dropped stream
+    m_UnexpectedTermination = true;
+
+    if (cancelled) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "AUTO-RECONNECT: in-window reconnect stopped by the user");
+        AutoReconnect::get()->pause("stopped during in-window reconnect");
+    }
+    else {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "AUTO-RECONNECT: in-window reconnect gave up after %d attempt(s), %lld ms; handing over to the reconnect page",
+                    attempts, (long long)budget.elapsed());
+        emit displayLaunchError(m_LastTerminationText.isEmpty() ? tr("The connection was lost.") : m_LastTerminationText);
+    }
+
+    return false;
 }
 
 void Session::flushWindowEvents()
@@ -1993,6 +2306,11 @@ void Session::exec()
     // moonlight-fixed: this stream (re)arms auto-reconnect to this PC and app
     AutoReconnect::get()->streamStarted(m_Computer, m_App);
 
+    // moonlight-fixed: adaptive bitrate starts from the negotiated bitrate, and the Wi-Fi
+    // adapter skips background scans while we stream
+    m_BitrateAdapter.reset(m_StreamConfig.bitrate);
+    m_WifiMode = new WifiStreamingMode();
+
     // moonlight-fixed: sleep/wake watchdog. The loop below wakes at least once a second, so
     // a long gap between two turns means the laptop was asleep (or this process was frozen).
     // After that the connection is dead, but ENet can take a minute to notice; drop it now so
@@ -2001,6 +2319,10 @@ void Session::exec()
     QElapsedTimer watchdogMonotonic;
     watchdogMonotonic.start();
     qint64 watchdogLastMonoMs = 0;
+    auto resetSleepWatchdog = [&]() {
+        watchdogLastWallMs = QDateTime::currentMSecsSinceEpoch();
+        watchdogLastMonoMs = watchdogMonotonic.elapsed();
+    };
 
     // Start rich presence to indicate we're in game
     RichPresenceManager presence(*m_Preferences, m_App.name);
@@ -2027,7 +2349,21 @@ void Session::exec()
                             "SLEEP/WAKE: stream loop was stopped for %lld ms (laptop asleep?); dropping the dead stream to reconnect",
                             (long long)gapMs);
                 m_UnexpectedTermination = true;
-                emit displayLaunchError(tr("The connection was lost while this computer was asleep."));
+                m_LastTerminationText = tr("The connection was lost while this computer was asleep.");
+
+                // Reconnect in the stream window if we can, otherwise hand over to the reconnect page
+                if (AutoReconnect::get()->armed() && !m_ShouldExit) {
+                    bool wasCaptured = m_InputHandler->isCaptureActive();
+                    bool ok = tryReconnect();
+                    resetSleepWatchdog();
+                    if (ok) {
+                        needsPostDecoderCreationCapture = needsPostDecoderCreationCapture || wasCaptured;
+                        continue;
+                    }
+                }
+                else {
+                    emit displayLaunchError(m_LastTerminationText);
+                }
                 goto DispatchDeferredCleanup;
             }
         }
@@ -2065,6 +2401,17 @@ void Session::exec()
 #endif
         switch (event.type) {
         case SDL_QUIT:
+            // moonlight-fixed: the stream dropped (not a quit); try to get it back in place
+            if (m_ConnectionInterrupted.exchange(false) && !m_ShouldExit) {
+                bool wasCaptured = m_InputHandler->isCaptureActive();
+                bool ok = tryReconnect();
+                resetSleepWatchdog();
+                if (ok) {
+                    // The reconnect screen may have recreated the window; recapture with the new decoder
+                    needsPostDecoderCreationCapture = needsPostDecoderCreationCapture || wasCaptured;
+                    continue;
+                }
+            }
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Quit event received");
             goto DispatchDeferredCleanup;
@@ -2380,6 +2727,10 @@ void Session::exec()
     }
 
 DispatchDeferredCleanup:
+    // moonlight-fixed: give the Wi-Fi adapter back its normal settings
+    delete m_WifiMode;
+    m_WifiMode = nullptr;
+
     // Switch back to synchronous logging mode
     StreamUtils::exitAsyncLoggingMode();
 
