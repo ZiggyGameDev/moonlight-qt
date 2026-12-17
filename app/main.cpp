@@ -808,6 +808,10 @@ int main(int argc, char *argv[])
 
     QGuiApplication app(argc, argv);
 
+    // moonlight-fixed: the name shown in the window title bar. Only the display name: the
+    // application name stays "Moonlight" because it decides where settings and pairing live.
+    QGuiApplication::setApplicationDisplayName("Moonlight Modded");
+
     // moonlight-fixed: start sending this log to the paired host(s)
     LogShipper::start();
 
