@@ -3,6 +3,7 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -42,6 +43,28 @@ static const char* k_ApplyScript = R"PS(
 param([string]$Zip, [string]$Dest, [int]$ProcId, [string]$Exe, [string]$Log, [string]$Build, [string]$FailedFile)
 $ErrorActionPreference = 'Stop'
 Start-Transcript -Path $Log -Append | Out-Null
+# moonlight-fixed: a small window so the user sees the update going in, not a silent restart
+$form = $null
+try {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'Moonlight Modded'
+    $form.Size = New-Object System.Drawing.Size(460, 150)
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false; $form.MinimizeBox = $false; $form.TopMost = $true
+    $label = New-Object System.Windows.Forms.Label
+    $label.Text = "Installing Moonlight Modded build $Build...`r`nIt restarts by itself when done."
+    $label.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    $label.SetBounds(20, 15, 410, 50)
+    $bar = New-Object System.Windows.Forms.ProgressBar
+    $bar.Style = 'Marquee'; $bar.MarqueeAnimationSpeed = 30
+    $bar.SetBounds(20, 70, 405, 20)
+    $form.Controls.Add($label); $form.Controls.Add($bar)
+    $form.Show()
+    [System.Windows.Forms.Application]::DoEvents()
+} catch { $form = $null }
+function Pump { if ($form) { [System.Windows.Forms.Application]::DoEvents() } }
 # Only one update helper at a time (two Moonlight windows can each start one)
 $mutex = New-Object System.Threading.Mutex($false, 'Local\MoonlightFixedUpdate')
 $haveMutex = $false
@@ -71,15 +94,17 @@ try {
             Start-Sleep -Seconds 2
             break
         }
-        Start-Sleep -Milliseconds 500
+        Pump; Start-Sleep -Milliseconds 500
     }
-    Start-Sleep -Milliseconds 500
+    Pump; Start-Sleep -Milliseconds 500
 
     $stage = Join-Path $env:TEMP "moonlight-fixed-update\stage-$Build"
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
     # Not Expand-Archive: a PowerShell 7 module path inherited from the parent breaks it
     Add-Type -AssemblyName System.IO.Compression.FileSystem
+    Pump
     [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $stage)
+    Pump
     $src = $stage
     $top = @(Get-ChildItem $stage)
     if ($top.Count -eq 1 -and $top[0].PSIsContainer) { $src = $top[0].FullName }
@@ -87,6 +112,7 @@ try {
 
     $backup = "$Dest.previous"
     robocopy $Dest $backup /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+    Pump
 
     $ok = $false
     for ($i = 0; $i -lt 20 -and -not $ok; $i++) {
@@ -124,6 +150,7 @@ try {
         Set-Content -Path $FailedFile -Value "$Build $tries"
     }
     if ($haveMutex) { $mutex.ReleaseMutex() }
+    if ($form) { $form.Close(); $form.Dispose() }
     # Start Moonlight unless one is already running from this folder
     if (-not @(Get-Process -Name Moonlight -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Dest, [StringComparison]::OrdinalIgnoreCase) }).Count) {
         Start-Process -FilePath $Exe
@@ -159,6 +186,22 @@ void Updater::checkDone()
 qint64 Updater::currentBuild()
 {
     return (qint64)FIXED_BUILD;
+}
+
+static QString buildTimeText(qint64 build)
+{
+    // Build numbers are the build time, yyyyMMddHHmm
+    QDateTime when = QDateTime::fromString(QString::number(build), "yyyyMMddHHmm");
+    return when.isValid() ? when.toString("d MMM yyyy HH:mm") : QString();
+}
+
+QString Updater::buildInfo()
+{
+    qint64 build = currentBuild();
+    if (build == 0) {
+        return QObject::tr("Moonlight Modded developer build (%1)").arg(VERSION_STR);
+    }
+    return QObject::tr("Moonlight Modded build %1, released %2").arg(build).arg(buildTimeText(build));
 }
 
 void Updater::start()
@@ -282,7 +325,16 @@ void Updater::manifestFinished(QNetworkReply* reply)
         return;
     }
 
+    emit statusChanged(tr("Downloading build %1 (released %2)...").arg(build).arg(buildTimeText(build)), 0);
+
     QNetworkReply* dl = m_Nam->get(QNetworkRequest(QUrl(url)));
+    connect(dl, &QNetworkReply::downloadProgress, this, [this, build, size](qint64 received, qint64 total) {
+        if (total <= 0) {
+            total = size;
+        }
+        emit statusChanged(tr("Downloading build %1 (released %2)...").arg(build).arg(buildTimeText(build)),
+                           total > 0 ? (int)qBound<qint64>(0, received * 100 / total, 100) : 0);
+    });
     connect(dl, &QNetworkReply::finished, this, [this, dl, sha256, size, build] {
         downloadFinished(dl, sha256, size, build);
     });
@@ -294,6 +346,7 @@ void Updater::downloadFinished(QNetworkReply* reply, QString sha256, qint64 size
     m_Busy = false;
     if (reply->error() != QNetworkReply::NoError) {
         qWarning() << "Update download failed:" << reply->errorString();
+        emit statusChanged(QString(), 0);
         checkDone();
         return;
     }
@@ -301,6 +354,7 @@ void Updater::downloadFinished(QNetworkReply* reply, QString sha256, qint64 size
     QString actual = QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex();
     if (data.size() != size || actual != sha256) {
         qWarning() << "Update download doesn't match the manifest (size" << data.size() << "sha256" << actual << ")";
+        emit statusChanged(QString(), 0);
         checkDone();
         return;
     }
@@ -311,6 +365,7 @@ void Updater::downloadFinished(QNetworkReply* reply, QString sha256, qint64 size
     QFile zip(zipPath);
     if (!zip.open(QIODevice::WriteOnly) || zip.write(data) != data.size()) {
         qWarning() << "Can't save the update to" << zipPath;
+        emit statusChanged(QString(), 0);
         checkDone();
         return;
     }
@@ -321,6 +376,7 @@ void Updater::downloadFinished(QNetworkReply* reply, QString sha256, qint64 size
     s_UpdateReady = true;
     m_ReadyBuild = build;
     m_ReadyZip = zipPath;
+    emit statusChanged(tr("Installing build %1. Moonlight Modded restarts by itself in a moment...").arg(build), -1);
     m_CheckTimer.stop();
     m_ApplyTimer.start();
     tryApply();
@@ -340,6 +396,7 @@ void Updater::tryApply()
         qWarning() << "Can't write" << scriptPath;
         // Don't hold streams back for an update that can't go in
         s_UpdateReady = false;
+        emit statusChanged(QString(), 0);
         checkDone();
         return;
     }
@@ -364,10 +421,14 @@ void Updater::tryApply()
         qWarning() << "Couldn't start the update helper";
         // Don't hold streams back for an update that can't go in
         s_UpdateReady = false;
+        emit statusChanged(QString(), 0);
         checkDone();
         return;
     }
     qInfo() << "Restarting into build" << m_ReadyBuild;
-    // We're on the updater thread; quit the app from the main thread
-    QMetaObject::invokeMethod(QCoreApplication::instance(), &QCoreApplication::quit, Qt::QueuedConnection);
+    // We're on the updater thread; quit the app from the main thread. Leave the "Installing"
+    // screen up for a moment first so it can be read; the helper shows its own window next.
+    QTimer::singleShot(1500, this, [] {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), &QCoreApplication::quit, Qt::QueuedConnection);
+    });
 }

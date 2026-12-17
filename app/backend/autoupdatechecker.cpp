@@ -34,6 +34,11 @@ AutoUpdateChecker::AutoUpdateChecker(QObject *parent) :
     Q_ASSERT(m_CurrentVersionQuad.count() > 1);
 }
 
+QString AutoUpdateChecker::buildInfo() const
+{
+    return Updater::buildInfo();
+}
+
 void AutoUpdateChecker::start()
 {
     if (!m_Nam) {
@@ -55,6 +60,11 @@ void AutoUpdateChecker::start()
             auto updater = new Updater();
             connect(updater, &Updater::onUpdateAvailable, this, &AutoUpdateChecker::onUpdateAvailable,
                     Qt::QueuedConnection);
+            connect(updater, &Updater::statusChanged, this, [this](QString text, int percent) {
+                m_UpdateStatus = text;
+                m_UpdateProgress = percent;
+                emit updateStatusChanged();
+            }, Qt::QueuedConnection);
             updater->start();
         }, Qt::DirectConnection);
         connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, [thread]() {

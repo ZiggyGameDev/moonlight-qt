@@ -561,4 +561,64 @@ ApplicationWindow {
             }
         }
     }
+    // moonlight-fixed: which build this is, on the main (Computers) page
+    Label {
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        anchors.margins: 8
+        z: 10
+        visible: stackView.currentItem !== null && stackView.currentItem.objectName === qsTr("Computers")
+        text: AutoUpdateChecker.buildInfo
+        font.pointSize: 10
+        opacity: 0.6
+    }
+
+    // moonlight-fixed: show an update being downloaded and installed instead of restarting silently
+    Rectangle {
+        anchors.fill: parent
+        z: 1000
+        visible: AutoUpdateChecker.updateStatus !== ""
+        color: "#E6000000"
+
+        // Swallow clicks while the update runs
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+        }
+
+        Column {
+            anchors.centerIn: parent
+            width: parent.width * 0.6
+            spacing: 15
+
+            Label {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("Updating Moonlight Modded")
+                font.pointSize: 22
+            }
+
+            Label {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                text: AutoUpdateChecker.updateStatus
+                font.pointSize: 14
+            }
+
+            ProgressBar {
+                width: parent.width
+                from: 0
+                to: 100
+                indeterminate: AutoUpdateChecker.updateProgress < 0
+                value: Math.max(0, AutoUpdateChecker.updateProgress)
+            }
+
+            Label {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("Currently: %1").arg(AutoUpdateChecker.buildInfo)
+                font.pointSize: 10
+                opacity: 0.7
+            }
+        }
+    }
 }

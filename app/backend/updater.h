@@ -42,9 +42,16 @@ public:
     // The reconnect page waits for it so a newer build goes in before streaming starts.
     static bool startupCheckDone() { return s_StartupCheckDone.load(); }
 
+    // moonlight-fixed: "Moonlight Modded build N, released d MMM yyyy HH:mm" for the main page
+    static QString buildInfo();
+
 signals:
     // Same shape as AutoUpdateChecker::onUpdateAvailable, for the existing toolbar button
     void onUpdateAvailable(QString newVersion, QString url);
+
+    // moonlight-fixed: what the update is doing, for the overlay in main.qml. Empty text = no
+    // update in progress; percent < 0 = no progress to show (installing).
+    void statusChanged(QString text, int percent);
 
 private slots:
     void check();
