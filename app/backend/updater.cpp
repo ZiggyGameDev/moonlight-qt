@@ -333,7 +333,7 @@ void Updater::manifestFinished(QNetworkReply* reply)
             total = size;
         }
         emit statusChanged(tr("Downloading build %1 (released %2)...").arg(build).arg(buildTimeText(build)),
-                           total > 0 ? (int)qBound<qint64>(0, received * 100 / total, 100) : 0);
+                           total > 0 ? (int)qBound((qint64)0, received * 100 / total, (qint64)100) : 0);
     });
     connect(dl, &QNetworkReply::finished, this, [this, dl, sha256, size, build] {
         downloadFinished(dl, sha256, size, build);
