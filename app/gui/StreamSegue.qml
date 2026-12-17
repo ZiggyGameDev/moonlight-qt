@@ -202,6 +202,8 @@ Item {
                 console.warn(text)
 
                 // Show the tooltip for 3 seconds
+                // moonlight-fixed: but don't hold the stream back for it (it cost 3.5 s on every
+                // launch and reconnect: "remote desktop mouse mode may cause problems in games")
                 var toast = Qt.createQmlObject('import QtQuick.Controls 2.2; ToolTip {}', parent, '')
                 toast.timeout = 3000
                 toast.text = text
@@ -211,8 +213,6 @@ Item {
                 // Offset the next toast below the previous one
                 yOffset = toast.y + toast.padding + toast.height
 
-                // Allow an extra 500 ms for the tooltip's fade-out animation to finish
-                startSessionTimer.interval = toast.timeout + 500;
             }
 
             // Start the timer to wait for toasts (or start the session immediately)

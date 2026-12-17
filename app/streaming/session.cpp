@@ -1928,12 +1928,14 @@ private:
 };
 
 // moonlight-fixed: in-window reconnect, combining Moonlight V+'s approach (keep the stream
-// window, retry with 1-2-4-8 s backoff, release held keys, recreate the decoder through the
+// window, retry every 0.5 s, release held keys, recreate the decoder through the
 // normal reset path) with ours (AutoReconnect's reconnect page takes over when this gives up).
 // Runs on the main thread from the SDL loop. Returns true if the stream is running again.
 bool Session::tryReconnect()
 {
-    const qint64 budgetMs = 30000;
+    // moonlight-fixed: aggressive for our one laptop: 60 s of retries every 0.5 s (each failed
+    // attempt also spends its own ~2 s serverinfo fast-fail timeout while the host is unreachable)
+    const qint64 budgetMs = 60000;
 
     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                 "AUTO-RECONNECT: stream dropped; reconnecting in the stream window (up to %lld s)",
@@ -1949,7 +1951,8 @@ bool Session::tryReconnect()
     m_VideoDecoder = nullptr;
     SDL_UnlockMutex(m_DecoderLock);
 
-    LiStopConnection();
+    // The connection is dead: don't linger ~2 s waiting for the host to ack the disconnect
+    LiStopConnectionAbortive();
 
     // Whatever quit event the dead connection queued is handled by this reconnect
     SDL_FlushEvent(SDL_QUIT);
@@ -1957,7 +1960,7 @@ bool Session::tryReconnect()
 
     QElapsedTimer budget;
     budget.start();
-    int backoffMs = 1000;
+    const int backoffMs = 500;
     int attempts = 0;
     bool cancelled = false;
     bool reconnected = false;
@@ -2042,7 +2045,7 @@ bool Session::tryReconnect()
             }
 
             // This attempt failed: clean it up and back off
-            LiStopConnection();
+            LiStopConnectionAbortive();
 
             QElapsedTimer backoff;
             backoff.start();
@@ -2052,7 +2055,6 @@ bool Session::tryReconnect()
                 screen.draw();
                 SDL_Delay(20);
             }
-            backoffMs = qMin(backoffMs * 2, 8000);
         }
 
         m_IsReconnectAttempt = false;

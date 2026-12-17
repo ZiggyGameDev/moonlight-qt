@@ -2176,6 +2176,10 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     m_LastFrameReceiveUs = LiGetMicroseconds();
     m_BwTracker.AddBytes(du->fullLength);
 
+    // moonlight-fixed: without this a dropped stream never reconnected in the stream window
+    // (only the sleep watchdog's path did), it went straight to the reconnect page
+    Session::noteVideoReceived();
+
     // Flip stats windows roughly every second
     if (LiGetMicroseconds() > m_ActiveWndVideoStats.measurementStartUs + 1000000) {
         // Update overlay stats if it's enabled

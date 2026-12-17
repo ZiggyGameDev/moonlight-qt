@@ -2,6 +2,7 @@
 #include "boxartmanager.h"
 #include "nvhttp.h"
 #include "nvpairingmanager.h"
+#include "autoreconnect.h"
 
 #include <Limelight.h>
 #include <QtEndian>
@@ -150,7 +151,10 @@ private:
             // Wait a bit to poll again, but do it in 100 ms chunks
             // so we can be interrupted reasonably quickly.
             // FIXME: QWaitCondition would be better.
-            for (int i = 0; i < 30 && !isInterruptionRequested(); i++) {
+            // moonlight-fixed: while auto-reconnect waits for an offline PC, poll every 0.5 s
+            // instead of every 3 s so we see it come back right away
+            int waitChunks = (!online && AutoReconnect::get()->armed()) ? 5 : 30;
+            for (int i = 0; i < waitChunks && !isInterruptionRequested(); i++) {
                 QThread::msleep(100);
             }
         }
@@ -369,6 +373,10 @@ QHostAddress ComputerManager::getBestGlobalAddressV6(QVector<QHostAddress> &addr
 
 void ComputerManager::startPolling()
 {
+    // moonlight-fixed: polling threads read AutoReconnect::get()->armed(); create the
+    // singleton here on the main thread so it never gets created on a polling thread
+    AutoReconnect::get();
+
     QWriteLocker lock(&m_Lock);
 
     if (++m_PollingRef > 1) {

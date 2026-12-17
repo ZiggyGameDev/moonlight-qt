@@ -5,9 +5,10 @@ import ComputerManager 1.0
 import AutoReconnect 1.0
 
 // moonlight-fixed: shown after a stream ends without the user quitting it. Keeps starting
-// the stream to the last PC again (see backend/autoreconnect.h) while the window is focused.
+// the stream to the last PC again (see backend/autoreconnect.h), focused or not.
 // Esc, gamepad B or the Stop button go back and pause auto-reconnect until the next stream.
 Item {
+    id: reconnectPage
     objectName: qsTr("Reconnecting")
 
     // Set once we've handed a session to StreamSegue, so leaving the page isn't a cancel
@@ -25,7 +26,21 @@ Item {
             return
         }
 
-        if (!window.visible || !window.active) {
+        if (!window.visible) {
+            return
+        }
+
+        // We need the PC list polled to see the host come back; main.qml stops polling
+        // while the window is unfocused
+        if (!window.pollingActive) {
+            ComputerManager.startPolling()
+            window.pollingActive = true
+        }
+
+        // Only from the top of the stack, and not while the StackView is still finishing the
+        // replace that brought us here: it rejects a nested replace ("cannot replace while
+        // already in the process of completing a replace") and the page would wait forever.
+        if (stackView.busy || stackView.currentItem !== reconnectPage) {
             return
         }
 
@@ -44,12 +59,22 @@ Item {
             "isResume": true
         })
         stackView.replace(stackView.currentItem, segue, StackView.Immediate)
+
+        // Belt and braces: if the StackView refused the replace anyway, drop this attempt
+        // and keep retrying instead of spinning on a stream that was never started
+        if (stackView.currentItem !== segue) {
+            console.warn("AUTO-RECONNECT: couldn't show the stream page; retrying")
+            segue.destroy()
+            launching = false
+            retryTimer.start()
+        }
     }
 
     StackView.onActivated: {
         toolBar.visible = false
         retryTimer.start()
-        tryLaunch()
+        // Not synchronously: we're usually activated from inside StreamSegue's replace()
+        Qt.callLater(tryLaunch)
     }
 
     StackView.onDeactivating: {
@@ -65,7 +90,7 @@ Item {
 
     Timer {
         id: retryTimer
-        interval: 1000
+        interval: 250
         repeat: true
         onTriggered: tryLaunch()
     }
@@ -97,8 +122,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             font.pointSize: 14
-            text: (window.visible && window.active) ? AutoReconnect.status
-                                                    : qsTr("Waiting for this window to be focused")
+            text: AutoReconnect.status
         }
 
         Label {

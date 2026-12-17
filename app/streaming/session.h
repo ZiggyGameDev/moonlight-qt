@@ -121,6 +121,17 @@ public:
         return s_ActiveSession;
     }
 
+    // moonlight-fixed: a video frame arrived on the current connection (enables in-window
+    // reconnects). drSubmitDecodeUnit() only runs for push decoders; the FFmpeg decoder pulls
+    // frames itself and calls this instead.
+    static void noteVideoReceived()
+    {
+        Session* session = s_ActiveSession;
+        if (session != nullptr) {
+            session->m_ReceivedVideo.store(true, std::memory_order_relaxed);
+        }
+    }
+
     // moonlight-fixed: adaptive bitrate, fed by the decoder's per-second stats
     BitrateAdapter& getBitrateAdapter()
     {

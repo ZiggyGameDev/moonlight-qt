@@ -19,8 +19,9 @@
 #define SER_APPNAME "appname"
 
 // Minimum time between starting two attempts. A failed attempt also spends its own
-// connection timeouts, so in practice they come every few seconds.
-#define MIN_ATTEMPT_SPACING_MS 3000
+// connection timeouts (2-5 s while the host is unreachable), so this mostly matters for
+// attempts the host refuses quickly.
+#define MIN_ATTEMPT_SPACING_MS 1000
 
 AutoReconnect* AutoReconnect::get()
 {
