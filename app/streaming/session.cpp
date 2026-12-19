@@ -1949,11 +1949,14 @@ bool Session::hostHasNoRunningGame()
     // message) or a graceful termination. Sunshine sends the termination and drops the ENet peer
     // right after it when a game exits on the host; if both arrive in one ENet service round, ENet
     // discards the termination and common-c reports -1. Only an authenticated /serverinfo answer
-    // (PairStatus 1) counts: the unpaired HTTP view never reports a running game. A host still
-    // tearing the game down may report it a moment longer, so a running game is asked about once
-    // more a second later. No answer means the connection (or Sunshine, e.g. restarting for an
-    // update) really went away: return false right away so the reconnect isn't delayed.
-    for (int attempt = 0; attempt < 2; attempt++) {
+    // (PairStatus 1) counts: the unpaired HTTP view never reports a running game.
+    //
+    // It takes two "no game" answers a second apart: Sunshine restarting (for an update) also ends
+    // the stream gracefully and may still answer "no game" for a moment while shutting down, but
+    // it's gone by the second question, so the stream is reconnected as it should be. No answer
+    // at any point means the connection or Sunshine really went away: return false right away.
+    int noGameAnswers = 0;
+    for (int attempt = 0; attempt < 3 && noGameAnswers < 2; attempt++) {
         if (attempt > 0) {
             QThread::msleep(1000);
         }
@@ -1977,18 +1980,18 @@ bool Session::hostHasNoRunningGame()
         }
 
         int currentGame = NvHTTP::getCurrentGame(serverInfo);
-        if (currentGame == 0) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "AUTO-RECONNECT: stream ended (%d) and the host runs no game any more: the game ended on the host; not reconnecting",
-                        m_LastTerminationErrorCode.load());
-            return true;
-        }
-
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Stream ended (%d); host current game: %d",
                     m_LastTerminationErrorCode.load(), currentGame);
+        noGameAnswers = currentGame == 0 ? noGameAnswers + 1 : 0;
     }
 
+    if (noGameAnswers >= 2) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "AUTO-RECONNECT: stream ended (%d) and the host runs no game any more: the game ended on the host; not reconnecting",
+                    m_LastTerminationErrorCode.load());
+        return true;
+    }
     return false;
 }
 
