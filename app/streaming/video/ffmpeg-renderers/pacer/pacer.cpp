@@ -1,4 +1,6 @@
 #include "pacer.h"
+
+#include <QVarLengthArray>
 #include "streaming/streamutils.h"
 #include "streaming/session.h"
 
@@ -180,6 +182,7 @@ int Pacer::renderThread(void* context)
         me->m_VsyncRenderer->waitToRender();
 
         AVFrame* frame;
+        QVarLengthArray<AVFrame*, MAX_QUEUED_FRAMES> staleFrames;
         {
             // Acquire the frame queue lock to protect the queue and
             // the not empty condition
@@ -196,7 +199,26 @@ int Pacer::renderThread(void* context)
             }
 
             frame = me->m_RenderQueue.dequeue();
+
+            // moonlight-fixed (idea from MoreOrLessSoftware/moonlight-qt b3cbeba1b): two newer
+            // frames already waiting behind this one means we've fallen behind, and showing it
+            // would only keep us there. Drop it before rendering: rendering waits for the GPU to
+            // finish decoding it, so every frame we'd drop afterwards anyway would still cost a
+            // full decode + render, and a slow decoder kept falling further behind.
+            // (We already waited to render, so render the next frame instead of looping back.)
+            while (me->m_RenderQueue.count() >= 2) {
+                staleFrames.append(frame);
+                frame = me->m_RenderQueue.dequeue();
+            }
         }
+
+        // Free dropped frames outside the queue lock
+        for (AVFrame* staleFrame : std::as_const(staleFrames)) {
+            AVFrame* f = staleFrame;
+            me->m_VideoStats->pacerDroppedFrames++;
+            av_frame_free(&f);
+        }
+        staleFrames.clear();
 
         me->renderFrame(frame);
     }

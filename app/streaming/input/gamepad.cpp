@@ -597,6 +597,19 @@ void SdlInputHandler::handleControllerDeviceEvent(SDL_ControllerDeviceEvent* eve
         state->controller = controller;
         state->jsId = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(state->controller));
 
+        // moonlight-fixed: back within the grace period after it went (see
+        // SDL_CONTROLLERDEVICEREMOVED below): the host was never told, so it isn't told of an
+        // arrival either
+        bool returning = m_MultiController && state->index >= 0 && state->index < MAX_GAMEPADS &&
+                         m_GamepadGonePending[state->index];
+        if (returning) {
+            m_GamepadGonePending[state->index] = false;
+            m_GamepadGoneGeneration[state->index]++;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Gamepad %d is back: the host kept it meanwhile",
+                        state->index);
+        }
+
         hapticCaps = 0;
 #if SDL_VERSION_ATLEAST(2, 0, 18)
         hapticCaps |= SDL_GameControllerHasRumble(controller) ? ML_HAPTIC_GC_RUMBLE : 0;
@@ -768,7 +781,17 @@ void SdlInputHandler::handleControllerDeviceEvent(SDL_ControllerDeviceEvent* eve
 #endif
             type == LI_CTYPE_PS;
 
-        LiSendControllerArrivalEvent(state->index, m_GamepadMask, type, supportedButtonFlags, capabilities);
+        state->arrivalType = type;
+        state->arrivalButtonFlags = supportedButtonFlags;
+        state->arrivalCapabilities = (uint16_t)capabilities;
+
+        if (returning) {
+            // The host still has this gamepad from before the dropout: it just carries on
+            sendGamepadState(state);
+        }
+        else {
+            LiSendControllerArrivalEvent(state->index, m_GamepadMask, type, supportedButtonFlags, capabilities);
+        }
 #else
 
         // Send an empty event to tell the PC we've arrived
@@ -796,25 +819,134 @@ void SdlInputHandler::handleControllerDeviceEvent(SDL_ControllerDeviceEvent* eve
             }
 #endif
 
-            // Remove this from the gamepad mask in MC-mode
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Gamepad %d is gone",
+                        state->index);
+
+            // moonlight-fixed (from alantian/moonlight-qt 88f51b6dd): in MC-mode the host isn't
+            // told at once. A wireless gamepad drops out for a moment now and then, and one
+            // switching off is reported as gone, back and gone again within seconds; each of those
+            // unplugged and plugged the host's gamepad and a game lost its controller. The host's
+            // gamepad stays, with nothing pressed, for a few seconds: back by then, it just
+            // carries on (otherwise finishGamepadRemoval() tells the host).
             if (m_MultiController) {
                 SDL_assert(m_GamepadMask & (1 << state->index));
-                m_GamepadMask &= ~(1 << state->index);
+                int index = state->index;
+                if (index >= 0 && index < MAX_GAMEPADS) {
+                    m_GamepadGonePending[index] = true;
+                    uint32_t generation = ++m_GamepadGoneGeneration[index] & 0xFFFFFF;
+                    SDL_AddTimer(k_GamepadGoneGraceMs, gamepadGoneTimerCallback,
+                                 (void*)(uintptr_t)(((uint32_t)index << 24) | generation));
+                }
+                else {
+                    m_GamepadMask &= ~(1 << state->index);
+                }
             }
             else {
                 SDL_assert(m_GamepadMask == 0x1);
             }
 
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "Gamepad %d is gone",
-                        state->index);
-
-            // Send a final event to let the PC know this gamepad is gone
+            // Nothing pressed (outside MC-mode, also the final event as before)
             LiSendMultiControllerEvent(state->index, m_GamepadMask,
                                        0, 0, 0, 0, 0, 0, 0);
 
             // Clear all remaining state from this slot
             SDL_memset(state, 0, sizeof(*state));
+        }
+    }
+}
+
+// Runs on SDL's timer thread: hands over to the main thread (Session's event loop)
+Uint32 SdlInputHandler::gamepadGoneTimerCallback(Uint32, void* param)
+{
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_GAMECONTROLLER_GONE;
+    event.user.data1 = param;
+    SDL_PushEvent(&event);
+    return 0;
+}
+
+void SdlInputHandler::finishGamepadRemoval(uintptr_t indexAndGeneration)
+{
+    int index = (int)(indexAndGeneration >> 24);
+    uint32_t generation = (uint32_t)(indexAndGeneration & 0xFFFFFF);
+    if (index < 0 || index >= MAX_GAMEPADS || !m_GamepadGonePending[index] ||
+            (m_GamepadGoneGeneration[index] & 0xFFFFFF) != generation) {
+        return;  // it came back (or went again: that one has its own timer)
+    }
+    m_GamepadGonePending[index] = false;
+    m_GamepadMask &= ~(1 << index);
+
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "Gamepad %d stayed away: the host is told",
+                index);
+    LiSendMultiControllerEvent(index, m_GamepadMask, 0, 0, 0, 0, 0, 0, 0);
+}
+
+void SdlInputHandler::reannounceControllers()
+{
+    // In single-controller mode the host keeps the first arrival for player 1, so a DualSense
+    // goes first, as when the stream started.
+    for (int pass = 0; pass < (m_MultiController ? 1 : 2); ++pass) {
+        for (int i = 0; i < MAX_GAMEPADS; i++) {
+            GamepadState* state = &m_GamepadState[i];
+            if (state->controller == nullptr || !SDL_GameControllerGetAttached(state->controller)) {
+                continue;
+            }
+            const bool preferred = SDL_GameControllerGetType(state->controller) == SDL_CONTROLLER_TYPE_PS5;
+            if (!m_MultiController && preferred != (pass == 0)) {
+                continue;
+            }
+
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Re-announcing gamepad %d (player %d) to the new host session",
+                        i, state->index);
+
+            // Feedback of the dead session must not outlive it (SDL rumble runs for up to 30 s);
+            // the new session sends its own.
+            rumble((uint16_t)state->index, 0, 0);
+            rumbleTriggers((uint16_t)state->index, 0, 0);
+
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+            // Motion is off until the new host session asks for it again (its motion event
+            // requests follow the arrival), as for a newly attached pad.
+            state->accelReportPeriodMs = 0;
+            state->gyroReportPeriodMs = 0;
+            if (SDL_GameControllerHasSensor(state->controller, SDL_SENSOR_ACCEL)) {
+                SDL_GameControllerSetSensorEnabled(state->controller, SDL_SENSOR_ACCEL, SDL_FALSE);
+            }
+            if (SDL_GameControllerHasSensor(state->controller, SDL_SENSOR_GYRO)) {
+                SDL_GameControllerSetSensorEnabled(state->controller, SDL_SENSOR_GYRO, SDL_FALSE);
+            }
+
+            LiSendControllerArrivalEvent(state->index, m_GamepadMask, state->arrivalType,
+                                         state->arrivalButtonFlags, state->arrivalCapabilities);
+#endif
+
+            // Button events were dropped while reconnecting, so held buttons are unknown:
+            // start released. Sticks and triggers continue from where they are.
+            state->buttons = 0;
+            state->emulatedClickpadButtonDown = false;
+            state->lastStartDownTime = 0;
+            bool dirty = false;
+            updateAnalogStickAxis(state->lsX, SDL_GameControllerGetAxis(state->controller, SDL_CONTROLLER_AXIS_LEFTX), dirty);
+            updateAnalogStickAxis(state->lsY, -qMax(SDL_GameControllerGetAxis(state->controller, SDL_CONTROLLER_AXIS_LEFTY), (short)-32767), dirty);
+            updateAnalogStickAxis(state->rsX, SDL_GameControllerGetAxis(state->controller, SDL_CONTROLLER_AXIS_RIGHTX), dirty);
+            updateAnalogStickAxis(state->rsY, -qMax(SDL_GameControllerGetAxis(state->controller, SDL_CONTROLLER_AXIS_RIGHTY), (short)-32767), dirty);
+            updateTriggerAxis(state->lt, (unsigned char)(SDL_GameControllerGetAxis(state->controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT) * 255UL / 32767), dirty);
+            updateTriggerAxis(state->rt, (unsigned char)(SDL_GameControllerGetAxis(state->controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) * 255UL / 32767), dirty);
+            (void)dirty;
+
+            // Without an arrival packet (SDL < 2.0.14) this state packet is the arrival
+            if (state->mouseEmulationTimer == 0) {
+                sendGamepadState(state);
+            }
+
+            SDL_JoystickPowerLevel powerLevel = SDL_JoystickCurrentPowerLevel(SDL_GameControllerGetJoystick(state->controller));
+            if (powerLevel != SDL_JOYSTICK_POWER_UNKNOWN) {
+                sendGamepadBatteryState(state, powerLevel);
+            }
         }
     }
 }

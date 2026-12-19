@@ -39,7 +39,17 @@ struct GamepadState {
     short lsX, lsY;
     short rsX, rsY;
     unsigned char lt, rt;
+
+    // moonlight-fixed: what the arrival event told the host, so it can be sent again
+    // to a new host session after an in-window reconnect (reannounceControllers())
+    uint8_t arrivalType;
+    uint32_t arrivalButtonFlags;
+    uint16_t arrivalCapabilities;
 };
+
+// moonlight-fixed: SDL_USEREVENT code (with Session's own, in session.cpp): a gamepad that
+// went has stayed away past the grace period
+#define SDL_CODE_GAMECONTROLLER_GONE 120
 
 
 struct DualSenseOutputReport{
@@ -121,6 +131,16 @@ public:
 
     void sendText(QString& string);
 
+    // moonlight-fixed (from alantian/moonlight-qt 34ed4c73d): after an in-window reconnect the
+    // new host session knows no controllers, so every attached gamepad is announced again
+    // (arrival, then its current state and battery), like a fresh plug-in. Call before any
+    // gamepad input is sent to the new session.
+    void reannounceControllers();
+
+    // moonlight-fixed (from alantian/moonlight-qt 88f51b6dd): a gamepad that went and didn't
+    // come back within the grace period: the host is told now
+    void finishGamepadRemoval(uintptr_t indexAndGeneration);
+
     void rumble(uint16_t controllerNumber, uint16_t lowFreqMotor, uint16_t highFreqMotor);
 
     void rumbleTriggers(uint16_t controllerNumber, uint16_t leftTrigger, uint16_t rightTrigger);
@@ -199,6 +219,9 @@ private:
     Uint32 mouseEmulationTimerCallback(Uint32 interval, void* param);
 
     static
+    Uint32 gamepadGoneTimerCallback(Uint32 interval, void* param);
+
+    static
     Uint32 releaseLeftButtonTimerCallback(Uint32 interval, void* param);
 
     static
@@ -221,6 +244,10 @@ private:
     bool m_PointerRegionLockToggledByUser;
 
     int m_GamepadMask;
+    // A gamepad that went: the host keeps it this long, in case it comes back (gamepad.cpp)
+    static constexpr Uint32 k_GamepadGoneGraceMs = 5000;
+    bool m_GamepadGonePending[MAX_GAMEPADS] = {};
+    uint32_t m_GamepadGoneGeneration[MAX_GAMEPADS] = {};
     GamepadState m_GamepadState[MAX_GAMEPADS];
     QSet<uint32_t> m_KeysDown;
     bool m_FakeMouseCaptureActive;

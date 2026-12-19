@@ -2,6 +2,7 @@
 
 #include <QMap>
 #include <atomic>
+#include <climits>
 #include <QSemaphore>
 #include <QQuickWindow>
 
@@ -276,6 +277,15 @@ private:
     std::atomic<bool> m_ConnectionInterrupted { false }; // clConnectionTerminated wants a reconnect
     bool m_IsReconnectAttempt = false;                  // startConnectionAsync(): quiet resume
     QString m_LastTerminationText;
+    // Last clConnectionTerminated() code of the running connection (NO_TERMINATION: none yet;
+    // 0 is ML_ERROR_GRACEFUL_TERMINATION)
+    static constexpr int NO_TERMINATION = INT_MIN;
+    std::atomic<int> m_LastTerminationErrorCode { NO_TERMINATION };
+
+    // moonlight-fixed (from alantian/moonlight-qt 8042139e1, after FoggyBytes/StreamLight):
+    // true if the host answers /serverinfo (authenticated) with no running game, i.e. the
+    // stream ended because the game exited on the host, not because the link broke.
+    bool hostHasNoRunningGame();
     bool m_ReconnectGiveUp = false;                     // host has nothing to resume
     BitrateAdapter m_BitrateAdapter;
     WifiStreamingMode* m_WifiMode = nullptr;

@@ -159,6 +159,7 @@ void Session::clConnectionTerminated(int errorCode)
     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                  "Connection terminated: %d",
                  errorCode);
+    session->m_LastTerminationErrorCode = errorCode;
 
     // moonlight-fixed: if a running stream dropped for anything but a deliberate quit or a
     // fatal host error, try to reconnect inside the stream window first (see tryReconnect())
@@ -1827,6 +1828,21 @@ bool Session::startConnectionAsync()
     CONNECTION_LISTENER_CALLBACKS connCallbacks = k_ConnCallbacks;
     DECODER_RENDERER_CALLBACKS videoCallbacks = m_VideoCallbacks;
     AUDIO_RENDERER_CALLBACKS audioCallbacks = m_AudioCallbacks;
+
+    // moonlight-fixed (from RamazanKara/nightjar via alantian/moonlight-qt 11538b6d1): ride out
+    // a short network dropout (Wi-Fi roam or blip) in the same session instead of ending the
+    // stream after 10 s and reconnecting. Our Sunshine holds the session as long (ping_timeout).
+    // MOONLIGHT_FIXED_NETWORK_GRACE_MS overrides the 30 s default; 0 restores the stock 10 s.
+    {
+        int graceMs = 30000;
+        bool ok = false;
+        int envGrace = qEnvironmentVariableIntValue("MOONLIGHT_FIXED_NETWORK_GRACE_MS", &ok);
+        if (ok && envGrace >= 0) {
+            graceMs = envGrace;
+        }
+        LiSetNetworkGracePeriodMs(graceMs);
+    }
+
     int err = LiStartConnection(&hostInfo, &m_StreamConfig, &connCallbacks,
                                 &videoCallbacks, &audioCallbacks,
                                 NULL, 0, NULL, 0);
@@ -1927,6 +1943,55 @@ private:
     SDL_Rect m_TextureRect = {};
 };
 
+bool Session::hostHasNoRunningGame()
+{
+    // Asked right after the stream ended with -1 (control stream dropped without a termination
+    // message) or a graceful termination. Sunshine sends the termination and drops the ENet peer
+    // right after it when a game exits on the host; if both arrive in one ENet service round, ENet
+    // discards the termination and common-c reports -1. Only an authenticated /serverinfo answer
+    // (PairStatus 1) counts: the unpaired HTTP view never reports a running game. A host still
+    // tearing the game down may report it a moment longer, so a running game is asked about once
+    // more a second later. No answer means the connection (or Sunshine, e.g. restarting for an
+    // update) really went away: return false right away so the reconnect isn't delayed.
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+            QThread::msleep(1000);
+        }
+
+        QString serverInfo;
+        try {
+            NvHTTP http(m_Computer);
+            serverInfo = http.getServerInfo(NvHTTP::NVLL_NONE, true);
+        } catch (...) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Stream ended (%d) and the host did not answer /serverinfo",
+                        m_LastTerminationErrorCode.load());
+            return false;
+        }
+
+        if (NvHTTP::getXmlString(serverInfo, "PairStatus") != "1") {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Stream ended (%d); /serverinfo answer is not authenticated",
+                        m_LastTerminationErrorCode.load());
+            return false;
+        }
+
+        int currentGame = NvHTTP::getCurrentGame(serverInfo);
+        if (currentGame == 0) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "AUTO-RECONNECT: stream ended (%d) and the host runs no game any more: the game ended on the host; not reconnecting",
+                        m_LastTerminationErrorCode.load());
+            return true;
+        }
+
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Stream ended (%d); host current game: %d",
+                    m_LastTerminationErrorCode.load(), currentGame);
+    }
+
+    return false;
+}
+
 // moonlight-fixed: in-window reconnect, combining Moonlight V+'s approach (keep the stream
 // window, retry every 0.5 s, release held keys, recreate the decoder through the
 // normal reset path) with ours (AutoReconnect's reconnect page takes over when this gives up).
@@ -1966,8 +2031,11 @@ bool Session::tryReconnect()
     bool reconnected = false;
     m_ReconnectGiveUp = false;
 
+    // Controller events to handle once the reconnect is over (see below)
+    QVector<SDL_Event> deferredEvents;
+
     // Ctrl+Alt+Shift+Q/E, closing the window or an app quit stops reconnecting
-    auto pumpEvents = [this, &cancelled]() {
+    auto pumpEvents = [this, &cancelled, &deferredEvents]() {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             switch (ev.type) {
@@ -1993,6 +2061,15 @@ bool Session::tryReconnect()
             case SDL_USEREVENT:
                 if (ev.user.code == SDL_CODE_FLUSH_WINDOW_EVENT_BARRIER) {
                     m_FlushingWindowEventsRef--;
+                }
+                // moonlight-fixed: controller feedback requests of the new host session (motion
+                // rates, LED, adaptive triggers; the last owns a heap report) and gamepad-gone
+                // timers are handled after the reconnect, once the controllers were re-announced
+                else if (ev.user.code == SDL_CODE_GAMECONTROLLER_SET_MOTION_EVENT_STATE ||
+                         ev.user.code == SDL_CODE_GAMECONTROLLER_SET_CONTROLLER_LED ||
+                         ev.user.code == SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS ||
+                         ev.user.code == SDL_CODE_GAMECONTROLLER_GONE) {
+                    deferredEvents.append(ev);
                 }
                 break;
             case SDL_CONTROLLERDEVICEADDED:
@@ -2063,6 +2140,19 @@ bool Session::tryReconnect()
     m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, false);
 
     if (reconnected) {
+        // moonlight-fixed: the new host session knows no controllers: announce the gamepads
+        // again (arrival, then state and battery) before any of their input reaches it, or the
+        // host would make a generic pad of the first state packet and lose the controller type,
+        // touchpad, motion, battery and haptics.
+        m_InputHandler->reannounceControllers();
+    }
+
+    // Deferred controller events go back in the queue for the main loop (after the arrivals)
+    for (SDL_Event& ev : deferredEvents) {
+        SDL_PushEvent(&ev);
+    }
+
+    if (reconnected) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "AUTO-RECONNECT: reconnected in the stream window after %d attempt(s), %lld ms",
                     attempts, (long long)budget.elapsed());
@@ -2074,6 +2164,7 @@ bool Session::tryReconnect()
         SDL_PushEvent(&resetEvent);
 
         m_UnexpectedTermination = false;
+        m_LastTerminationErrorCode = NO_TERMINATION;
 
         // The new connection starts at the negotiated bitrate again
         m_BitrateAdapter.reset(m_StreamConfig.bitrate);
@@ -2440,6 +2531,21 @@ void Session::exec()
 #endif
         switch (event.type) {
         case SDL_QUIT:
+            // moonlight-fixed: a -1 (or graceful termination) can be the game exiting on the host.
+            // Then there's nothing to resume: end like a normal game exit, no error, no reconnect
+            // page relaunching the game.
+            if (!m_ShouldExit && m_ReceivedVideo.load() && AutoReconnect::get()->armed() &&
+                    (m_LastTerminationErrorCode == -1 ||
+                     m_LastTerminationErrorCode == ML_ERROR_GRACEFUL_TERMINATION) &&
+                    hostHasNoRunningGame()) {
+                m_ConnectionInterrupted = false;
+                m_UnexpectedTermination = true; // nothing left to quit on the host
+                AutoReconnect::get()->pause("the game ended on the host");
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Quit event received");
+                goto DispatchDeferredCleanup;
+            }
+
             // moonlight-fixed: the stream dropped (not a quit); try to get it back in place
             if (m_ConnectionInterrupted.exchange(false) && !m_ShouldExit) {
                 bool wasCaptured = m_InputHandler->isCaptureActive();
@@ -2489,6 +2595,9 @@ void Session::exec()
             case SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS:
                 m_InputHandler->setAdaptiveTriggers((uint16_t)(uintptr_t)event.user.data1,
                                                     (DualSenseOutputReport *)event.user.data2);
+                break;
+            case SDL_CODE_GAMECONTROLLER_GONE:
+                m_InputHandler->finishGamepadRemoval((uintptr_t)event.user.data1);
                 break;
             default:
                 SDL_assert(false);
