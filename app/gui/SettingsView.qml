@@ -1347,6 +1347,65 @@ Flickable {
                                   qsTr("NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.")
                 }
 
+                CheckBox {
+                    id: mouseAccelCheck
+                    hoverEnabled: true
+                    width: parent.width
+                    text: qsTr("Mouse acceleration like Windows (best for touchpads)")
+                    font.pointSize: 12
+                    checked: StreamingPreferences.mouseAccelWindows
+                    onCheckedChanged: {
+                        StreamingPreferences.mouseAccelWindows = checked
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 10000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("When the mouse is captured (game mode), the host pointer moves exactly like this computer's own pointer would, including your touchpad's speed and acceleration. Turn it off to send raw, unaccelerated mouse motion (what most gaming mice want).")
+                }
+
+                Label {
+                    width: parent.width
+                    id: mouseSpeedTitle
+                    text: qsTr("Mouse speed: %1%").arg(StreamingPreferences.mouseSpeedPercent)
+                    font.pointSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Row {
+                    width: parent.width
+                    spacing: 5
+
+                    Slider {
+                        id: mouseSpeedSlider
+                        value: StreamingPreferences.mouseSpeedPercent
+                        stepSize: 5
+                        from: 25
+                        to: 400
+                        snapMode: "SnapOnRelease"
+                        width: Math.min(400, parent.width - (resetMouseSpeedButton.visible ? resetMouseSpeedButton.width + parent.spacing : 0))
+
+                        onValueChanged: {
+                            StreamingPreferences.mouseSpeedPercent = value
+                        }
+
+                        ToolTip.delay: 1000
+                        ToolTip.timeout: 10000
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Multiplies captured mouse movement (game mode), in games too. Not used with \"Optimize mouse for remote desktop\".")
+                    }
+
+                    Button {
+                        id: resetMouseSpeedButton
+                        text: qsTr("Reset (100%)")
+                        visible: StreamingPreferences.mouseSpeedPercent !== 100
+                        onClicked: {
+                            StreamingPreferences.mouseSpeedPercent = 100
+                            mouseSpeedSlider.value = 100
+                        }
+                    }
+                }
+
                 Row {
                     spacing: 5
                     width: parent.width

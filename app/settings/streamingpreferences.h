@@ -132,6 +132,8 @@ public:
     Q_PROPERTY(bool quitAppAfter MEMBER quitAppAfter NOTIFY quitAppAfterChanged)
     Q_PROPERTY(bool absoluteMouseMode MEMBER absoluteMouseMode NOTIFY absoluteMouseModeChanged)
     Q_PROPERTY(bool absoluteTouchMode MEMBER absoluteTouchMode NOTIFY absoluteTouchModeChanged)
+    Q_PROPERTY(bool mouseAccelWindows MEMBER mouseAccelWindows NOTIFY mouseAccelWindowsChanged)
+    Q_PROPERTY(int mouseSpeedPercent MEMBER mouseSpeedPercent NOTIFY mouseSpeedPercentChanged)
     Q_PROPERTY(bool framePacing MEMBER framePacing NOTIFY framePacingChanged)
     Q_PROPERTY(bool connectionWarnings MEMBER connectionWarnings NOTIFY connectionWarningsChanged)
     Q_PROPERTY(bool configurationWarnings MEMBER configurationWarnings NOTIFY configurationWarningsChanged)
@@ -174,6 +176,10 @@ public:
     bool quitAppAfter;
     bool absoluteMouseMode;
     bool absoluteTouchMode;
+    // moonlight-fixed: captured-mouse motion follows the client OS pointer (touchpad
+    // speed/acceleration included) instead of raw counts, times mouseSpeedPercent / 100
+    bool mouseAccelWindows;
+    int mouseSpeedPercent;
     bool framePacing;
     bool connectionWarnings;
     bool configurationWarnings;
@@ -214,6 +220,8 @@ signals:
     void quitAppAfterChanged();
     void absoluteMouseModeChanged();
     void absoluteTouchModeChanged();
+    void mouseAccelWindowsChanged();
+    void mouseSpeedPercentChanged();
     void audioConfigChanged();
     void videoCodecConfigChanged();
     void enableHdrChanged();

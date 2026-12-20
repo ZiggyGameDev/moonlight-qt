@@ -2,7 +2,11 @@
 
 #include <Limelight.h>
 #include "SDL_compat.h"
+#include <SDL_syswm.h>
 #include "streaming/streamutils.h"
+
+#include <QtMath>
+#include <cmath>
 
 void SdlInputHandler::notifyMouseLeave()
 {
@@ -174,8 +178,128 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
         m_MouseWasInVideoRegion = mouseInVideoRegion;
     }
     else {
-        LiSendMouseMoveEvent(xrel, yrel);
+        float dx = xrel, dy = yrel;
+        if (m_MouseAccelOs) {
+            float osDx, osDy;
+            if (getOsPointerMotion(xrel != 0 || yrel != 0, qAbs(xrel) + qAbs(yrel), osDx, osDy)) {
+                dx = osDx;
+                dy = osDy;
+            }
+        }
+        sendRelativeMouseMotion(dx, dy);
     }
+}
+
+// moonlight-fixed: captured-mouse motion times the speed setting. The fractions are
+// carried over so slow movement isn't rounded away at low speeds.
+void SdlInputHandler::sendRelativeMouseMotion(float dx, float dy)
+{
+    float x = dx * m_MouseSpeed + m_MouseRemainderX;
+    float y = dy * m_MouseSpeed + m_MouseRemainderY;
+    float sendX = qBound(-32768.0f, std::trunc(x), 32767.0f);
+    float sendY = qBound(-32768.0f, std::trunc(y), 32767.0f);
+    m_MouseRemainderX = x - sendX;
+    m_MouseRemainderY = y - sendY;
+    if (sendX != 0 || sendY != 0) {
+        LiSendMouseMoveEvent((short)sendX, (short)sendY);
+    }
+}
+
+void SdlInputHandler::resetOsPointerTracking()
+{
+    m_OsPointerTrackValid = false;
+    m_MouseRemainderX = m_MouseRemainderY = 0;
+}
+
+// moonlight-fixed: "mouse acceleration like Windows". In relative mode SDL hands us raw
+// counts, which for a precision touchpad skip the touchpad's own speed curve (so the
+// pointer crawls). Windows still moves the hidden cursor exactly as it would locally,
+// so we send how far *that* went, scaled from window pixels to stream pixels, and put
+// it back in the middle of the window before it reaches an edge.
+// Returns false when the raw counts should be used instead.
+bool SdlInputHandler::getOsPointerMotion(bool rawMoved, int rawMagnitude, float& dx, float& dy)
+{
+    dx = dy = 0;
+
+#ifdef Q_OS_WIN32
+    if (!SDL_GetRelativeMouseMode() || m_Window == nullptr) {
+        return false;
+    }
+
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (!SDL_GetWindowWMInfo(m_Window, &info) || info.subsystem != SDL_SYSWM_WINDOWS) {
+        return false;
+    }
+    HWND hwnd = info.info.win.window;
+
+    RECT client;
+    POINT origin = {0, 0};
+    POINT pos;
+    if (!GetClientRect(hwnd, &client) || !ClientToScreen(hwnd, &origin) || !GetCursorPos(&pos) ||
+            client.right <= 0 || client.bottom <= 0) {
+        return false;
+    }
+
+    if (!m_OsPointerTrackValid || !rawMoved) {
+        // A fresh start, or a cursor jump with no input behind it (SDL re-centring it on
+        // capture/focus): take it as the new baseline.
+        m_OsPointerX = pos.x;
+        m_OsPointerY = pos.y;
+        m_OsPointerTrackValid = true;
+        return rawMoved ? false : true;
+    }
+
+    int moveX = pos.x - m_OsPointerX;
+    int moveY = pos.y - m_OsPointerY;
+
+    // Safety net: if the input keeps coming but the cursor never moves (SDL pinned it in
+    // place after all), drop back to raw motion for the rest of this stream.
+    m_OsPointerCheckRaw += rawMagnitude;
+    m_OsPointerCheckMoved += qAbs(moveX) + qAbs(moveY);
+    if (m_OsPointerCheckRaw >= 400) {
+        if (m_OsPointerCheckMoved < 8) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "MOUSE: the system pointer isn't moving with the input; sending raw motion instead");
+            m_MouseAccelOs = false;
+            return false;
+        }
+        m_OsPointerCheckRaw = m_OsPointerCheckMoved = 0;
+    }
+
+    // Back to the middle once it's off the central half, so it never stops at an edge
+    int width = client.right, height = client.bottom;
+    int centerX = origin.x + width / 2, centerY = origin.y + height / 2;
+    if (qAbs(pos.x - centerX) > width / 4 || qAbs(pos.y - centerY) > height / 4) {
+        SetCursorPos(centerX, centerY);
+        m_OsPointerX = centerX;
+        m_OsPointerY = centerY;
+    }
+    else {
+        m_OsPointerX = pos.x;
+        m_OsPointerY = pos.y;
+    }
+
+    // Window pixels -> stream pixels, so the host pointer crosses the picture as fast as
+    // the local one would cross the screen
+    SDL_Rect src, dst;
+    src.x = src.y = 0;
+    src.w = m_StreamWidth;
+    src.h = m_StreamHeight;
+    dst.x = dst.y = 0;
+    dst.w = width;
+    dst.h = height;
+    StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
+    float scale = dst.w > 0 ? (float)m_StreamWidth / dst.w : 1.0f;
+
+    dx = moveX * scale;
+    dy = moveY * scale;
+    return true;
+#else
+    Q_UNUSED(rawMoved);
+    Q_UNUSED(rawMagnitude);
+    return false;
+#endif
 }
 
 void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)

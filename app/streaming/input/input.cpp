@@ -26,6 +26,8 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
       m_StreamHeight(streamHeight),
       m_AbsoluteMouseMode(prefs.absoluteMouseMode),
       m_AbsoluteTouchMode(prefs.absoluteTouchMode),
+      m_MouseAccelOs(prefs.mouseAccelWindows),
+      m_MouseSpeed(qBound(25, prefs.mouseSpeedPercent, 400) / 100.0f),
       m_DisabledTouchFeedback(false),
       m_LeftButtonReleaseTimer(0),
       m_RightButtonReleaseTimer(0),
@@ -50,6 +52,20 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
         // Disable the buggy auto-capture on earlier SDL2 builds
         SDL_SetHint(SDL_HINT_MOUSE_AUTO_CAPTURE, "0");
     }
+
+    // moonlight-fixed: captured (relative) mouse speed and acceleration. With acceleration
+    // on, Windows moves the hidden cursor exactly as it would locally (touchpad speed curve
+    // included) and we send how far it went (mouse.cpp). SDL must then let the cursor roam
+    // the window instead of pinning it to the centre. Elsewhere, SDL's system curve.
+#ifdef Q_OS_WIN32
+    SDL_SetHint("SDL_MOUSE_RELATIVE_MODE_CENTER", m_MouseAccelOs ? "0" : "1");
+#else
+    SDL_SetHint("SDL_MOUSE_RELATIVE_SYSTEM_SCALE", m_MouseAccelOs ? "1" : "0");
+#endif
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "MOUSE: captured mouse %s, speed x%.2f",
+                m_MouseAccelOs ? "follows the system pointer (touchpad speed and acceleration included)" : "sends raw motion",
+                m_MouseSpeed);
 
     // Allow gamepad input when the app doesn't have focus if requested
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, prefs.backgroundGamepad ? "1" : "0");
@@ -291,6 +307,7 @@ void SdlInputHandler::notifyFocusLost()
 
 void SdlInputHandler::notifyFocusGained()
 {
+    resetOsPointerTracking();
 }
 
 bool SdlInputHandler::isCaptureActive()
@@ -356,6 +373,8 @@ bool SdlInputHandler::isSystemKeyCaptureActive()
 
 void SdlInputHandler::setCaptureActive(bool active)
 {
+    resetOsPointerTracking();
+
     if (active) {
         // If we're in relative mode, try to activate SDL's relative mouse mode
         if (m_AbsoluteMouseMode || SDL_SetRelativeMouseMode(SDL_TRUE) < 0) {

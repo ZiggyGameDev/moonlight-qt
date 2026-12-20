@@ -272,6 +272,17 @@ private:
     int m_StreamHeight;
     bool m_AbsoluteMouseMode;
     bool m_AbsoluteTouchMode;
+
+    // moonlight-fixed: relative mouse speed/acceleration (mouse.cpp)
+    void sendRelativeMouseMotion(float dx, float dy);
+    bool getOsPointerMotion(bool rawMoved, int rawMagnitude, float& dx, float& dy);
+    void resetOsPointerTracking();
+    bool m_MouseAccelOs;
+    float m_MouseSpeed;
+    float m_MouseRemainderX = 0, m_MouseRemainderY = 0;
+    bool m_OsPointerTrackValid = false;
+    int m_OsPointerX = 0, m_OsPointerY = 0;
+    int m_OsPointerCheckRaw = 0, m_OsPointerCheckMoved = 0;
     bool m_DisabledTouchFeedback;
 
     SDL_TouchFingerEvent m_TouchDownEvent[MAX_FINGERS];
