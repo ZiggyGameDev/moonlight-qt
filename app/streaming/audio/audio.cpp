@@ -9,6 +9,9 @@
 
 #include <Limelight.h>
 
+#include <QDateTime>
+#include <QHash>
+#include <QMutex>
 #include <QString>
 #include <QtGlobal>
 
@@ -54,6 +57,14 @@ IAudioRenderer* Session::createAudioRenderer(const POPUS_MULTISTREAM_CONFIGURATI
     return nullptr;
 }
 
+// moonlight-fixed: when the audio test last passed per audio configuration (ms since epoch).
+// Opening the device just to test it took ~0.45 s of every connect, before the launch request
+// even went out, and the real stream opens it again right after. A pass is trusted for 30 min;
+// a failure to open the device for real forgets it.
+static QHash<int, qint64> s_AudioTestPassedAt;
+static QMutex s_AudioTestLock;  // initializeAudioRenderer() runs on the stream's audio thread
+static const qint64 k_AudioTestCacheMs = 30 * 60 * 1000;
+
 bool Session::initializeAudioRenderer()
 {
     int error;
@@ -66,6 +77,8 @@ bool Session::initializeAudioRenderer()
 
     // We may be unable to create an audio renderer right now
     if (m_AudioRenderer == nullptr) {
+        QMutexLocker lock(&s_AudioTestLock);
+        s_AudioTestPassedAt.clear();
         return false;
     }
 
@@ -115,6 +128,15 @@ int Session::getAudioRendererCapabilities(int audioConfiguration)
 
 bool Session::testAudio(int audioConfiguration)
 {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QMutexLocker lock(&s_AudioTestLock);
+    auto cached = s_AudioTestPassedAt.constFind(audioConfiguration);
+    if (cached != s_AudioTestPassedAt.constEnd() && now - cached.value() >= 0 && now - cached.value() < k_AudioTestCacheMs) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Audio test skipped: passed %lld s ago", (long long)((now - cached.value()) / 1000));
+        return true;
+    }
+    lock.unlock();
+
     // Build a fake OPUS_MULTISTREAM_CONFIGURATION to give
     // the renderer the channel count and sample rate.
     OPUS_MULTISTREAM_CONFIGURATION opusConfig = {};
@@ -129,6 +151,8 @@ bool Session::testAudio(int audioConfiguration)
 
     delete audioRenderer;
 
+    lock.relock();
+    s_AudioTestPassedAt.insert(audioConfiguration, now);
     return true;
 }
 

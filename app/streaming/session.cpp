@@ -2028,6 +2028,24 @@ bool Session::tryReconnect()
 
     QElapsedTimer budget;
     budget.start();
+    // moonlight-fixed: the budget counts awake time only. The clock keeps running while the
+    // laptop sleeps, and this loop wakes every 20 ms, so a longer gap between two looks at it is
+    // time spent asleep. Before, an attempt that hung through a sleep used up the whole 60 s and
+    // the reconnect gave up after that single attempt the moment the laptop woke.
+    qint64 lastTickMs = 0;
+    qint64 asleepMs = 0;
+    auto awakeMs = [&budget, &lastTickMs, &asleepMs]() {
+        const qint64 now = budget.elapsed();
+        const qint64 gap = now - lastTickMs;
+        if (gap > 5000) {
+            asleepMs += gap;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "AUTO-RECONNECT: %lld ms gap while reconnecting (laptop asleep?); not counted against the budget",
+                        (long long)gap);
+        }
+        lastTickMs = now;
+        return now - asleepMs;
+    };
     const int backoffMs = 500;
     int attempts = 0;
     bool cancelled = false;
@@ -2090,11 +2108,11 @@ bool Session::tryReconnect()
         ReconnectScreen screen(m_Window, m_OverlayManager);
         m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
 
-        while (!cancelled && !m_ReconnectGiveUp && budget.elapsed() < budgetMs) {
+        while (!cancelled && !m_ReconnectGiveUp && awakeMs() < budgetMs) {
             attempts++;
 
             QString text = tr("Connection lost. Reconnecting... (%1 s)\nCtrl+Alt+Shift+Q to stop")
-                               .arg((budgetMs - budget.elapsed() + 999) / 1000);
+                               .arg((budgetMs - awakeMs() + 999) / 1000);
             m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, text.toUtf8().constData());
             screen.draw();
 
@@ -2110,7 +2128,7 @@ bool Session::tryReconnect()
             bool interrupted = false;
             while (!thread.wait(20)) {
                 pumpEvents();
-                if ((cancelled || budget.elapsed() >= budgetMs) && !interrupted) {
+                if ((cancelled || awakeMs() >= budgetMs) && !interrupted) {
                     LiInterruptConnection();
                     interrupted = true;
                 }
@@ -2130,7 +2148,7 @@ bool Session::tryReconnect()
             QElapsedTimer backoff;
             backoff.start();
             while (!cancelled && !m_ReconnectGiveUp && backoff.elapsed() < backoffMs &&
-                   budget.elapsed() < budgetMs) {
+                   awakeMs() < budgetMs) {
                 pumpEvents();
                 screen.draw();
                 SDL_Delay(20);
@@ -2158,7 +2176,7 @@ bool Session::tryReconnect()
     if (reconnected) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "AUTO-RECONNECT: reconnected in the stream window after %d attempt(s), %lld ms",
-                    attempts, (long long)budget.elapsed());
+                    attempts, (long long)awakeMs());
 
         // moonlight-common-c already called drSetup() for the new connection;
         // create the decoder through the normal reset path (which also requests an IDR frame)
@@ -2184,7 +2202,7 @@ bool Session::tryReconnect()
     else {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "AUTO-RECONNECT: in-window reconnect gave up after %d attempt(s), %lld ms; handing over to the reconnect page",
-                    attempts, (long long)budget.elapsed());
+                    attempts, (long long)awakeMs());
         emit displayLaunchError(m_LastTerminationText.isEmpty() ? tr("The connection was lost.") : m_LastTerminationText);
     }
 

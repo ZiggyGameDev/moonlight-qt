@@ -10,8 +10,9 @@
 // Fraction that trims it if it lasts a few seconds
 #define MODERATE_LOSS_PCT 3
 #define MODERATE_LOSS_SECONDS 2
-// Seconds without any lost frame before probing back up
-#define CLEAN_SECONDS_BEFORE_PROBE 10
+// Seconds without any lost frame before probing back up. Was 10: most of our cuts come from a
+// single ~1 s Wi-Fi blackout, after which climbing back from a 0.7 cut took over a minute.
+#define CLEAN_SECONDS_BEFORE_PROBE 5
 // No two changes closer than this, so the host's rate control can settle
 #define MIN_SECONDS_BETWEEN_CHANGES 2
 // Ignore seconds with almost no frames (still screen at low fps, a stall)
